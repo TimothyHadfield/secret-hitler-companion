@@ -1615,6 +1615,9 @@
     // or while reviewing / recording roles, hide it.
     const nb = $("btnNight");
     if (nb) nb.classList.toggle("hidden", !!(state.review || state.recordingRoles || (state.events && state.events.length > 0)));
+    // The controls (rendered after the table) change how tall the table is, so
+    // re-fit the seats now that the final size is known.
+    refitSeats();
     fitCenterBoards();
     $("chaosPrompt").classList.toggle("hidden", !(state.pendingChaos && !state.gameOver));
     saveActive(); // persist the full game state after every change
@@ -1719,8 +1722,12 @@
   // run nearly the full width. Wider screens: spread across all 4 sides, never a
   // corner. Indices run clockwise (top L→R, right T→B, bottom R→L, left B→T) so
   // seat order still reads as a ring.
+  // Seats only above and below the board: phones, and (fit pass 2026-11-27) any
+  // short window such as a phone held sideways, where seats on four sides overlap.
+  function rowLayout() { return window.innerWidth <= 640 || window.innerHeight <= 560; }
+
   function computeSeats(n) {
-    const mobile = window.innerWidth <= 640;
+    const mobile = rowLayout();
     const seats = new Array(n);
     const along = (count, lo, hi) =>
       Array.from({ length: count }, (_, k) =>
@@ -1884,10 +1891,100 @@
         `<div class="seat-pres"><div class="pres-stack">${extra}</div></div>`;
       area.appendChild(node);
     });
+    fitSeats(area, seats);
     // Each seat reserves room for 3 presidencies; if a seat's stack is taller than
     // that slot (a 3rd presidency, or tall detail chips), shrink it to fit so no
     // presidency data is ever clipped or lost.
     fitPresStacks(area);
+  }
+
+  // Fit pass (2026-11-27): seats share the room they really have.
+  // - Phones: each seat is as wide as its share of the row (bigger with few
+  //   players, narrower with 5 a side), so long names never run into a neighbour.
+  // - Every layout: a seat's presidency slot never reaches past the table's edge
+  //   (top seats used to be cut off under the rounds strip on short screens); a
+  //   stack taller than the room left is scaled by fitPresStacks as before.
+  function refitSeats() {
+    const area = $("tableArea");
+    if (!area || !state || !Array.isArray(state.players)) return;
+    fitSeats(area, computeSeats(state.players.length));
+    fitPresStacks(area);
+  }
+
+  function fitSeats(area, seats) {
+    const W = area.clientWidth, H = area.clientHeight;
+    if (!W || !H) return;
+    const nodes = area.querySelectorAll(".seatNode");
+    const felt = area.querySelector(".felt");
+    if (rowLayout()) {
+      const perRow = {};
+      seats.forEach((s) => { perRow[s.edge] = (perRow[s.edge] || 0) + 1; });
+      nodes.forEach((node, i) => {
+        const k = perRow[seats[i].edge] || 1;
+        const pitch = k > 1 ? ((89 - 11) / 100) * W / (k - 1) : W * 0.5;
+        node.style.width = Math.round(Math.max(52, Math.min(110, pitch - 6))) + "px";
+      });
+      fitRows(area, seats, nodes, felt, W, H);
+      return;
+    }
+    if (felt) felt.style.top = felt.style.bottom = felt.style.left = felt.style.right = "";
+    nodes.forEach((node, i) => {
+      if (seats[i]) node.style.top = seats[i].y + "%";
+    });
+    nodes.forEach((node, i) => {
+      const s = seats[i], box = node.querySelector(".seat-pres"), head = node.querySelector(".seat-head");
+      if (!s || !box || !head) return;
+      box.style.maxHeight = "";
+      const slot = parseFloat(getComputedStyle(box).maxHeight) || 0; // the CSS --pres-slot
+      const headH = head.offsetHeight;
+      let room = null;
+      if (s.edge === "top") room = (s.y / 100) * H - headH - 4;
+      else if (s.edge === "bottom") room = H - (s.y / 100) * H - headH - 4;
+      if (room != null && slot && room < slot) box.style.maxHeight = Math.max(18, Math.floor(room)) + "px";
+    });
+  }
+
+  // Rows above and below the board: the top row, the board and the bottom row
+  // share the table's height by what they hold. Each row gets its seats' real
+  // height (up to the 3-presidency slot), the board keeps at least ~38% of the
+  // table, and if that is too much the two rows give up room in proportion
+  // (fitPresStacks then shrinks a stack that no longer fits).
+  function fitRows(area, seats, nodes, felt, W, H) {
+    const top = [], bot = [];
+    nodes.forEach((node, i) => {
+      const s = seats[i], box = node.querySelector(".seat-pres"), head = node.querySelector(".seat-head");
+      if (!s || !box || !head) return;
+      const stack = box.firstElementChild;
+      box.style.maxHeight = "";
+      if (stack) stack.style.transform = "";
+      const cs = getComputedStyle(box);
+      const slot = parseFloat(cs.maxHeight) || 82;
+      const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+      const nat = stack && stack.childElementCount ? Math.min(slot, stack.scrollHeight + pad) : 0;
+      (s.edge === "top" ? top : bot).push({ node, box, head: head.offsetHeight, nat });
+    });
+    const mx = (arr, k) => arr.reduce((m, o) => Math.max(m, o[k]), 0);
+    const headT = mx(top, "head"), headB = mx(bot, "head");
+    let st = mx(top, "nat"), sb = mx(bot, "nat");
+    const boardMin = Math.max(110, 0.35 * H);
+    const room = H - boardMin - headT - headB - 8;
+    if (st + sb > room) {
+      const floorT = Math.min(st, 20), floorB = Math.min(sb, 20);
+      const extra = Math.max(0, room - floorT - floorB);
+      const k = (st - floorT + sb - floorB) > 0 ? extra / (st - floorT + sb - floorB) : 0;
+      st = floorT + (st - floorT) * k;
+      sb = floorB + (sb - floorB) * k;
+    }
+    st = Math.floor(st); sb = Math.floor(sb);
+    const topY = headT + st + 2;          // top seats hang above this line
+    const botY = H - (headB + sb + 2);    // bottom seats start here
+    top.forEach((o) => { o.node.style.top = topY + "px"; o.box.style.maxHeight = Math.max(st, 0) + "px"; });
+    bot.forEach((o) => { o.node.style.top = botY + "px"; o.box.style.maxHeight = Math.max(sb, 0) + "px"; });
+    if (felt) {
+      felt.style.top = topY + 2 + "px";
+      felt.style.bottom = Math.max(0, H - botY - 14) + "px"; // bottom avatars straddle the edge
+      felt.style.left = felt.style.right = "1.5%";
+    }
   }
 
   // Keep the centre boards clear of the felt's edges. The tracks are sized from
@@ -1898,15 +1995,16 @@
     const felt = document.querySelector("#tableArea .felt");
     if (!cb || !felt) return;
     cb.style.transform = "translate(-50%, -50%)"; // reset before measuring
-    // Phones deliberately run the board nearly edge-to-edge inside a shallow felt,
-    // so only the desktop layout is clamped.
-    if (window.innerWidth <= 640) return;
+    // rows layout: the felt moves with the seat rows, so centre the board on it
+    cb.style.top = rowLayout() ? (felt.offsetTop + felt.offsetHeight / 2) + "px" : "";
     const fr = felt.getBoundingClientRect();
     const cr = cb.getBoundingClientRect();
     if (!fr.height || !cr.height) return;
     // Height only: the phone layout deliberately runs the board nearly edge-to-edge
     // (piles hugging the screen sides), so horizontal width is never clamped here.
-    const availH = fr.height - 22 * 2; // clearance inside the felt (incl. its border)
+    // Phones (fit pass 2026-11-27) are clamped too, to the felt's inside: an
+    // unclamped board overran the felt and covered the top seats' names.
+    const availH = fr.height - (rowLayout() ? 12 * 2 : 22 * 2); // clearance inside the felt (incl. its border)
     if (cr.height > availH && availH > 0) {
       cb.style.transform = `translate(-50%, -50%) scale(${availH / cr.height})`;
     }
@@ -1917,7 +2015,8 @@
       const stack = box.firstElementChild;
       if (!stack) return;
       stack.style.transform = "";
-      const slotH = box.clientHeight; // reserved (max) height, from CSS
+      const cs = getComputedStyle(box);
+      const slotH = box.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0); // reserved (max) height, from CSS
       const boxW = box.clientWidth; // = seat width
       const natH = stack.scrollHeight, natW = stack.scrollWidth;
       let k = 1;
@@ -3576,6 +3675,7 @@
       b.classList.toggle("sel", b.dataset.tab === name);
     });
     if (name === "stats") renderStatsInto($("statsBodyInline"));
+    if (name === "play") { refitSeats(); fitCenterBoards(); } // sizes are 0 while the tab is hidden
   }
 
   // ------------------------------ misc ---------------------------------------
@@ -4849,6 +4949,8 @@
     if (state && Array.isArray(state.players) && !$("gameScreen").classList.contains("hidden")) {
       renderTable(derive());
       placeRoundsBar();
+      refitSeats();
+      fitCenterBoards();
     }
   });
 
