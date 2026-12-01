@@ -1169,7 +1169,7 @@
       reveal +
       `<div class="online-sub">Seating &amp; first President</div>` +
       `<div class="ol-seats">${seats}</div>` +
-      `<div class="online-hint">${escapeHtml(firstName)} is the first President.${t.solo ? "" : " When everyone has seen their role, the host begins."}</div>` +
+      `<div class="online-hint">${escapeHtml(firstName)} ${t.solo && firstName === "You" ? "are" : "is"} the first President.${t.solo ? "" : " When everyone has seen their role, the host begins."}</div>` +
       (O.isHost
         ? `<div class="control-row"><button id="olBegin" class="primary">Begin game</button>` +
           `<button id="olEnd" class="ghost-danger">End game</button></div>`
