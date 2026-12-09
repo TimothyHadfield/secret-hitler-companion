@@ -1625,7 +1625,9 @@
 
   function renderGameOver() {
     const m = $("gameOverModal");
-    if (!state.gameOver || state.recordingRoles) {
+    // "See the board" (state.endView) puts this box away; the Game over bar in the
+    // controls brings it back (Tim, 2026-12-09: "see how everything went").
+    if (!state.gameOver || state.recordingRoles || state.endView) {
       m.classList.add("hidden");
       return;
     }
@@ -1637,9 +1639,20 @@
       `<div class="power-title"><span class="${cls}">${g.winner}s win!</span></div>` +
       `<p style="font-size:15px">${escapeHtml(g.reason)} The game is over.</p>` +
       `<p class="muted" style="font-size:13px">Record who was Hitler and the Fascists to save this game to your statistics.</p>` +
-      `<div class="control-row"><button id="goEnd" class="primary">Record roles →</button></div>`;
+      `<div class="control-row"><button id="goEnd" class="primary">Record roles →</button></div>` +
+      `<div class="control-row"><button id="goSee">See the board</button></div>`;
     $("goEnd").onclick = enterRoleRecording;
     $("goBack").onclick = undoLast;
+    $("goSee").onclick = () => { state.endView = true; renderGame(); };
+  }
+
+  // The Game over bar, in place of the claim buttons while the board is on view.
+  function renderEndBar(cp) {
+    const g = state.gameOver;
+    cp.innerHTML =
+      `<div class="end-bar"><span class="end-bar-text">Game over · <span class="${g.winner === "Liberal" ? "c-lib" : "c-fac"}">${g.winner}s win</span></span>` +
+      `<button id="goShow" class="primary">Show result</button></div>`;
+    $("goShow").onclick = () => { state.endView = false; renderGame(); };
   }
 
   // per-round blocks: "Round N" + finished-round bottom cards inline to its right,
@@ -2090,6 +2103,11 @@
     if (state.recordingRoles) {
       if (cr) cr.style.display = "none";
       renderRolePanel(cp, d);
+      return;
+    }
+    if (state.gameOver && state.endView) {
+      if (cr) cr.style.display = "none";
+      renderEndBar(cp);
       return;
     }
     if (cr) cr.style.display = "";
@@ -2921,6 +2939,7 @@
     state.pendingPower = null;
     state.pendingChaos = false;
     state.gameOver = null;
+    state.endView = false;
     state.autoResult = null;
     state.form = { chanIdxOverride: null, conflictArmed: false, vetoArmed: false };
     const d = derive();

@@ -563,6 +563,13 @@ label { font-size: 13px; color: var(--muted); display: block; margin-bottom: 4px
 .role-pick.hitler.sel { background: #000; border-color: #000; color: #fff; }
 .role-pick.fascist.sel { background: var(--fac); border-color: var(--fac-2); color: #fff; }
 
+/* ---------- Game over bar ("See the board", 2026-12-09) ---------- */
+.end-bar { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.end-bar-text { font-weight: 800; font-size: 15px; min-width: 0; flex: 1 1 auto; }
+.end-bar-text .c-lib { color: var(--lib-2); }
+.end-bar-text .c-fac { color: var(--fac-2); }
+.end-bar button { flex: none; }
+
 /* ---------- Review panel ---------- */
 .review-panel .role-winner { margin-bottom: 10px; }
 .review-panel .review-stat { margin: 5px 0; font-size: 14px; }
