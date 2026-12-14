@@ -922,12 +922,12 @@
     return nm || "You";
   }
 
-  function soloStart() {
+  function soloStart(guided) {
     const p = soloLoad();
     try { localStorage.setItem("secretHitler.soloPick.v1", JSON.stringify(p)); } catch (e) {}
     soloSetup = false;
     if (window.COACH) COACH.closeOffer();
-    window.Solo.start({ n: p.n, level: p.level, rebalance: !!p.rebalance, name: soloMyName() });
+    window.Solo.start({ n: p.n, level: p.level, rebalance: !!p.rebalance, name: soloMyName(), guided: guided === true });
   }
 
   // -- vs computers: pick the table size and how sharp the computers are -------
@@ -947,6 +947,7 @@
       `<div class="set-row solo-rule"><div class="set-text"><div class="set-name">Rebalanced start</div>` +
       `<div class="set-desc">${escapeHtml(rebalanceDesc(p.n))}</div></div>` +
       `<button id="soloRebalance" class="toggle-btn${p.rebalance ? " on" : ""}" role="switch" aria-checked="${!!p.rebalance}">${p.rebalance ? "On" : "Off"}</button></div>` +
+      (window.Profile ? Profile.challengeHTML() : "") +
       `<div class="control-row"><button id="soloGo" class="primary">Deal roles</button>${myStatsBtn("soloStats")}</div>` +
       (window.COACH ? `<div class="control-row"><button id="soloHow" class="ghost">How to play</button><button id="soloTourBtn" class="ghost">Guided game</button></div>` : "");
     box.querySelectorAll("[data-n]").forEach((b) => { b.onclick = () => { p.n = +b.dataset.n; renderSoloSetup(box); }; });
@@ -969,10 +970,54 @@
   }
   function wireMyStats(id) { if ($(id)) $(id).onclick = () => Profile.openPanel(); }
 
+  // -- the game log + challenge games (game-profile kit 2.0), games vs the computers and online --
+  const LOG = { roundsName: "Elections", note: "No Fascist odds. Quitting is a loss.", par: false,
+    x: { govs: { name: "Governments you were in", dp: 1 }, lib: { name: "Yours that passed Liberal", pct: true }, alive: { name: "Still alive at the end", pct: true }, shot: { name: "Your shots that hit the other side", pct: true },
+      libs: { name: "Liberal policies", dp: 1 }, facs: { name: "Fascist policies", dp: 1 }, hit: { name: "Ended by Hitler (shot or elected)", pct: true } } };
+  const soloChal = () => !!(window.Profile && solo() && Profile.isChallenge());
+  const ROLE_WORD = { liberal: "Liberal", fascist: "Fascist", hitler: "Hitler" };
+  const logOpen = (t, uid, role) => ({ players: t.n, seat: t.firstPres == null ? null : ((t.seatOrder.indexOf(uid) - t.firstPres + t.n) % t.n) + 1,
+    variant: "You: " + (ROLE_WORD[role] || "?") + (t.rebalance ? ", rebalanced" : "") });
+  // one finished game's own numbers, from what everyone at the table can see at the end
+  function logDetails(t, uid, role) {
+    const me = t.seatOrder.indexOf(uid), ev = t.events || [], ty = (e) => e.type || "gov", side = (u) => (t.roleOf && t.roleOf[u] === "liberal" ? "L" : "F");
+    const mine = ev.filter((e) => ty(e) === "gov" && !e.vetoed && (e.presidentIdx === me || e.chancellorIdx === me));
+    const shots = ev.filter((e) => e.presidentIdx === me && e.power && e.power.type === "execution" && t.roleOf);
+    return Object.assign(logOpen(t, uid, role), { rounds: ev.filter((e) => ty(e) !== "chaos").length,
+      x: { govs: mine.length, lib: mine.length ? mine.filter((e) => e.enacted === "L").length / mine.length : null, alive: (t.deadUids || []).indexOf(uid) < 0 ? 1 : 0,
+        shot: shots.length ? shots.filter((e) => side(t.seatOrder[e.power.target]) !== side(uid)).length / shots.length : null,
+        libs: t.libEnacted, facs: t.facEnacted, hit: /Hitler/.test(t.winReason || "") ? 1 : 0 } });
+  }
+  // opens the record, or carries it on after a reload (repeats are ignored)
+  function logSync() {
+    if (!window.Profile) return;
+    try {
+      const S = solo(), t = S && S.table;
+      if (t) {
+        if (t.status !== "finished") Profile.begin(Object.assign(logOpen(t, S.me.uid, S.myPrivate.role), { key: String(t.gid), mode: "computer", level: t.level, opp: Array(t.n - 1).fill(t.level), challenge: t.fresh ? undefined : false }));
+        return;
+      }
+      Profile.settle(!!(window.Solo && Solo.hasSaved()));
+      const O = window.Online, o = O && O.table, pv = O && O.myPrivate, uid = O && O.me && O.me.uid;
+      if (!o || !uid || !pv || !pv.role || !o.seatOrder || o.seatOrder.indexOf(uid) < 0) return;
+      const key = String(O.tableId || o.id);
+      if (o.status === "playing" && o.phase !== "gameover") Profile.begin(Object.assign(logOpen(Object.assign({ n: o.seatOrder.length }, o), uid, pv.role), { slot: "online", key, mode: "online", challenge: false }));
+      else if (o.winner && Profile.openGame("online") && Profile.openGame("online").key === key) {
+        Profile.recordResult({ mode: "online", won: o.winner === (pv.role === "liberal" ? "Liberal" : "Fascist"), log: Object.assign(logDetails(Object.assign({ n: o.seatOrder.length }, o), uid, pv.role), { slot: "online" }) });
+      }
+    } catch (e) { /* stats never break the game */ }
+  }
+  // leaving a challenge game says what it costs; any other game asks as before
+  function askLeaveGame(opts, yes) {
+    const o = window.Profile && solo() && Profile.openGame();
+    if (o && o.c) Profile.confirmQuit().then((y) => { if (y) yes(); });
+    else askConfirm(opts, yes);
+  }
+
   function leaveOnlineScreen() {
     const S = solo();
     if (S && S.table && S.table.status !== "finished") {
-      askConfirm({ title: "Leave this game?", body: "The game against the computers ends.", confirm: "Leave", cancel: "Keep playing", danger: true },
+      askLeaveGame({ title: "Leave this game?", body: "The game against the computers ends.", confirm: "Leave", cancel: "Keep playing", danger: true },
         () => { S.quit(); }); // the online:left handler steps back
       return;
     }
@@ -1003,6 +1048,7 @@
     $("onlineScreen").classList.remove("live"); // the live game re-adds it (full-height table layout)
     if ($("onlineHeadTitle")) $("onlineHeadTitle").textContent = "";
     if ($("olRulesBtn")) $("olRulesBtn").classList.add("hidden");
+    if ($("chalMark")) $("chalMark").innerHTML = soloChal() ? Profile.markHTML() : "";
 
     if (solo()) {
       const st = O.table && O.table.status;
@@ -1176,7 +1222,7 @@
         : `<div class="online-hint">Waiting for the host to begin the game.</div>` +
           `<div class="control-row"><button id="olLeave" class="ghost">Leave</button></div>`);
     if ($("olBegin")) $("olBegin").onclick = async () => { $("olBegin").disabled = true; const r = await O.beginPlay(); if (!r.ok) { $("olBegin").disabled = false; showToast(r.message); } };
-    if ($("olEnd")) $("olEnd").onclick = () => askConfirm(
+    if ($("olEnd")) $("olEnd").onclick = () => askLeaveGame(
       { title: "End this game?", body: "The game closes for everyone.", confirm: "End game", cancel: "Keep going", danger: true },
       async () => { await O.abortTable(); });
     if ($("olLeave")) $("olLeave").onclick = async () => { await O.leaveTable(); };
@@ -1190,7 +1236,7 @@
   // an online-derived review state (restored immediately). Only when the setting
   // is on, and never mid-secret (public events only, so nothing leaks).
   function onlineSeatOdds(t) {
-    if (!settings.boardOdds || !window.Honesty) return null;
+    if (!settings.boardOdds || !window.Honesty || soloChal()) return null;
     const saved = state;
     try {
       state = {
@@ -4215,6 +4261,7 @@
   function wireOnline() {
     const rerender = () => { if (!$("onlineScreen").classList.contains("hidden")) renderOnline(); };
     document.addEventListener("online:state", (e) => {
+      logSync();
       rerender();
       if (window.COACH) COACH.update(); // the guided game re-checks its step against the new table
       // Non-hosts: once a game finishes, pull the host's recorded copy so it shows
@@ -4229,12 +4276,14 @@
     });
     document.addEventListener("online:loaded", () => { refreshOnlineTables(); rerender(); });
     document.addEventListener("online:left", (e) => {
+      if (window.Profile) { if (e.detail && e.detail.solo) Profile.abandon(); else Profile.cancel("online"); }
       // A game vs computers that ended (Leave / End game / Menu) steps back to
       // where the player came from, unless "Play again" is starting a new one.
       if (e.detail && e.detail.solo && !soloSetup && !$("onlineScreen").classList.contains("hidden")) { navBack(); return; }
       onlineTables = null; onlineFinishedFor = null; refreshOnlineTables(); rerender();
     });
     document.addEventListener("online:closed", () => {
+      if (window.Profile) Profile.cancel("online");
       onlineTables = null; onlineFinishedFor = null; refreshOnlineTables(); rerender();
       if (!$("onlineScreen").classList.contains("hidden")) showToast("The game was closed.");
     });
@@ -5137,11 +5186,13 @@
   }
   function startSoloTour() {
     if (!soloTourInit()) return;
+    const og = window.Profile && Profile.openGame();
+    if (og && og.c && solo()) { Profile.confirmQuit().then((y) => { if (y) { Solo.quit(); startSoloTour(); } }); return; }
     COACH.closeOffer();
     soloTour.reset();
     soloSetup = true;
     if (window.Solo && Solo.active) Solo.quit();
-    soloStart();
+    soloStart(true);
     soloTour.start();
   }
 
@@ -5166,7 +5217,8 @@
       Profile.init({
         game: "secret-hitler",
         levels: [{ id: "easy", name: "Easy", rating: 1070 }, { id: "normal", name: "Normal", rating: 1200 }, { id: "hard", name: "Hard", rating: 1290 }],
-        modes: { computer: { name: "Vs computers" } },
+        modes: { computer: { name: "Vs computers" }, online: { name: "Online" } },
+        log: LOG,
         draws: false,
         achievements: SOLO_AWARDS,
       });
@@ -5183,11 +5235,12 @@
   // Every finished game vs the computers counts once (js/solo.js fires this once per game).
   document.addEventListener("solo:finished", (e) => {
     const d = e.detail || {};
-    if (window.Profile) try { Profile.recordResult({ mode: "computer", level: d.level, won: !!d.won, extra: { role: d.role, n: d.n } }); } catch (err) {}
+    if (window.Profile) try { Profile.recordResult({ mode: "computer", level: d.level, won: !!d.won, extra: { role: d.role, n: d.n }, log: logDetails(Solo.table, Solo.ME, d.role) }); } catch (err) {}
   });
   loadSettings();
   wire();
   initA11y();
+  logSync(); // a game vs the computers whose save is gone was given up
   const resumed = loadActive();
   if (resumed) {
     // resume the in-progress game exactly where it left off

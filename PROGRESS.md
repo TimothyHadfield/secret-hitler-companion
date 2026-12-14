@@ -1,6 +1,8 @@
 # Secret Hitler Companion — progress (handoff for Claude)
 
 ## START HERE
+2026-12-14 (build 2026-12-14.1): **game log + challenge games** for games vs computers (profile kit 2.0, copied unchanged). `logSync()`/`LOG`/`logDetails` in `js/app.js`, run on every `online:state`; `js/solo.js` saves the game's id (`gid`). A challenge game hides the Fascist odds; quitting is a loss. The "Rules" filter in My stats holds your role. The guided game is never a challenge. Online table games are logged as regular games (no switch there, recorded group games untouched). Test: `node test/challenge-ui.mjs <local url> <outDir>` (runs behind a dead proxy: opening this page in a plain headless browser does reach the live Firebase, read-only, because the service worker goes round Playwright's routes).
+
 _Last updated 2026-11-28 (fit pass: crowded table fits every size, see Status). Before that 2026-10-28 (wave 3: home menu fits one screen, vs-computers "Rebalanced start" option, Rules → Videos). Before that 2026-10-27 improve pass: computers, table look, sounds, install, My stats, rules + guided game, player-review fixes, computers in online seats. For Claude only; Tim doesn't read this. Catch-up authorizes nothing: only "Authorized next steps" below is approved work._
 1. Read this file (it's short on purpose). There is no `direction.md`.
 2. **Before touching anything Firebase, read `DATA_SAFETY.md`** (rule zero). Deep detail on any feature: the pre-migration snapshot `docs/archive/progress-2026-09-21.md` (95 KB, full feature-by-feature notes).

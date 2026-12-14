@@ -28,6 +28,7 @@
   let timer = null;
   let active = false;
   let finishedFired = false;
+  let gid = null, fresh = false; // this game's id for the game log (js/profile.js); fresh = started since the log exists
 
   const E = () => window.Engine;
   const B = () => window.Bots;
@@ -39,7 +40,7 @@
       // Bot memories hold derived caches; drop them (they rebuild on demand).
       const m = {};
       Object.keys(mems).forEach((u) => { m[u] = Object.assign({}, mems[u], { cache: null }); });
-      localStorage.setItem(KEY, JSON.stringify({ S, status, level, mems: m, myName }));
+      localStorage.setItem(KEY, JSON.stringify({ S, status, level, mems: m, myName, gid, fresh }));
     } catch (e) { /* storage full/blocked: the game still plays, just won't resume */ }
   }
 
@@ -50,7 +51,7 @@
 
   function table() {
     if (!S) return null;
-    return Object.assign({ id: "solo", hostUid: ME, hostName: myName, status, solo: true, level }, E().publicView(S));
+    return Object.assign({ id: "solo", hostUid: ME, hostName: myName, status, solo: true, level, gid, fresh }, E().publicView(S));
   }
 
   function emitState() {
@@ -153,6 +154,7 @@
       S = E().initGame(players, Math.random, opts.rebalance ? { rebalance: true } : undefined);
       mems = {}; players.forEach((p) => { if (p.uid !== ME) mems[p.uid] = B().newMemory(); });
       status = "night"; active = true; finishedFired = false;
+      gid = Date.now().toString(36); fresh = !opts.guided;
       save(); emitState();
       return { ok: true };
     },
@@ -162,7 +164,7 @@
       const x = saved();
       if (!x) return { ok: false };
       S = x.S; status = x.status; level = x.level; myName = x.myName || "You";
-      mems = x.mems || {};
+      mems = x.mems || {}; gid = x.gid || "old"; fresh = !!x.fresh;
       S.seatOrder.forEach((u) => { if (u !== ME && !mems[u]) mems[u] = B().newMemory(); });
       active = true; finishedFired = false;
       emitState(); pump();

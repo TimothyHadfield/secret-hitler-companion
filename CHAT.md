@@ -702,3 +702,8 @@ and Rules becomes admin-editable with zero new machinery.
 - **Built:** companion table seats in two rows on phones and sideways phones, rows sized by what they hold (fitRows), names width-limited; sideways controls 2×2 with no column scroll; laptop board bigger. Live table: Ja/Nein 40px, role + investigations share a row, board capped by screen height, power labels scale with the board.
 - **Verified how:** new `test/fit.browser.test.mjs` (WebKit, 393×659, 320×568, 659×393, 1280×800, 1440×900; crowded 10 long names late game + early game; companion + live vote / President / Chancellor choice). Old code: 222 pass / 38 fail (names overlapped, details 4.5px, Ja/Nein 33px, history 0–6px, sideways claims needed scrolling). New: 256 / 0 + 4 printed known limits at 320×568. All suites green (honesty 73, night 28, engine 3026, derive 49, fit 18, reference 28, stats 15, build 35, bots 15, app.browser 42, solo.browser 45). Live check: Pages serves f90cc51.
 - **Open:** 320×568 crowded (details ~2.6px, no whole history row) is Tim's call.
+
+## 2026-12-14 · Game log + challenge games (all card games wave)
+- **Asked (Tim, via manager):** record data across games, "challenge games" kept apart, an aborted challenge game is a loss, stats by number of players, starting turn and over time.
+- **Built:** switch on the vs-computers setup, mark in the header, My stats with the log. Details in `PROGRESS.md`.
+- **Verified how:** `test/challenge-ui.mjs` (WebKit 393×659, Chromium 1280×800), solo, app, fit, endview browser tests and 5 node suites pass.

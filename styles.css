@@ -1422,3 +1422,6 @@ body.lie-on span.lie-col { display: inline; }
   .ol-pcard { width: 58px; }
   .ol-pcard .glyph { font-size: 20px; }
 }
+
+/* the Challenge mark (js/profile.js) beside the back arrow */
+#chalMark:not(:empty) { margin-left: 8px; flex: 0 0 auto; }
