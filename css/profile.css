@@ -103,6 +103,10 @@
 .pf-pick button { padding: 3px; border: 2px solid transparent; border-radius: 50%; background: none; cursor: pointer; aspect-ratio: 1; display: grid; place-items: center; }
 .pf-pick button .pf-av { width: 100%; height: auto; }
 .pf-pick button[aria-checked="true"] { border-color: var(--pf-acc); }
+.pf-cloud { display: flex; align-items: center; gap: 10px; padding-top: 6px; }
+.pf-cloud > span { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pf-cloud small { color: var(--pf-muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pf-cloud .pf-btn { flex: none; }
 .pf-row { display: flex; gap: 8px; padding-top: 4px; }
 .pf-row .pri { margin-left: auto; }
 .pf-msg { min-height: 18px; font-size: 13px; color: var(--pf-muted); }

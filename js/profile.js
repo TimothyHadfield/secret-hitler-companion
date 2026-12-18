@@ -7,7 +7,7 @@
 (function (G) {
 'use strict';
 if (G.Profile && G.Profile.version) return;
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 const ID_KEY = 'profile:me';              // name + avatar, shared by all games on this site
 const gameKey = g => 'profile:' + g;      // one stats record per game
 const START = 1200, K_NEW = 40, K = 24, NEW_GAMES = 10, FLOOR = 100;
@@ -89,7 +89,7 @@ function cleanMap(m, max) {
 }
 function blankStats() {
   return { v: 1, games: 0, wins: 0, losses: 0, draws: 0, streak: 0, bestStreak: 0, byMode: {}, byLevel: {},
-    elo: { rating: START, peak: START, games: 0 }, ach: {}, daily: { days: {}, streak: 0, best: 0, last: '' }, recent: [], first: '' };
+    elo: { rating: START, peak: START, games: 0, base: {}, mig: 0 }, ach: {}, daily: { days: {}, streak: 0, best: 0, last: '' }, recent: [], first: '' };
 }
 /** Whatever was stored (or imported) -> a complete, valid stats record. */
 function cleanStats(o) {
@@ -102,6 +102,9 @@ function cleanStats(o) {
     d.elo.rating = Math.max(FLOOR, Math.round(num(o.elo.rating, START)));
     d.elo.peak = Math.max(d.elo.rating, Math.round(num(o.elo.peak, d.elo.rating)));
     d.elo.games = cnt(o.elo.games);
+    // 2.1: rating = start + each device's pre-2.1 offset (base) + the change stored on every rated game record
+    if (isObj(o.elo.base)) Object.keys(o.elo.base).slice(0, 50).forEach(k => { const b = o.elo.base[k]; if (isObj(b)) d.elo.base[String(k).slice(0, 24)] = { o: Math.round(num(b.o, 0)), n: cnt(b.n) }; });
+    d.elo.mig = o.elo.mig ? 1 : 0;
   }
   if (isObj(o.ach)) Object.keys(o.ach).slice(0, 200).forEach(k => { const v = o.ach[k]; if (typeof v === 'string' && DAY_RE.test(v)) d.ach[k.slice(0, 40)] = v; });
   if (isObj(o.daily)) {
@@ -127,7 +130,28 @@ const saveStats = () => write(gameKey(cfg.game), st);
 function emit(what) { subs.slice().forEach(fn => { try { fn(what); } catch (e) { /* ignore */ } }); }
 const today = () => dayOf(cfg.now());
 
-function load() { me = cleanMe(read(ID_KEY)); st = cleanStats(read(gameKey(cfg.game))); seedLog(); }
+function load() { me = cleanMe(read(ID_KEY)); st = cleanStats(read(gameKey(cfg.game))); seedLog(); if (migrate(st, readLog(cfg.game), devId())) saveStats(); }
+
+// ---------- rating from the log (2.1) ----------
+// Every rated game record carries its rating change (ed). The rating shown is START + the pre-2.1 offsets
+// (one per device, kept in stats.elo.base) + the changes of games rolled into totals (log.re) + every
+// record's ed. Records merge by id, so the sum is the same on every device, in any order, never doubled.
+/** Once per stats record: the rating it had before 2.1 becomes this device's base offset. */
+function migrate(S, L, key) {
+  if (S.elo.mig) return false;
+  S.elo.mig = 1;
+  const rated = L.g.some(q => q.ed != null);
+  if (!rated && (S.elo.rating !== START || S.elo.games)) S.elo.base[key] = { o: S.elo.rating - START, n: S.elo.games };
+  return true;
+}
+function eloOf(S, L) {
+  let r = START + num(L.re, 0), n = cnt(L.rn);
+  Object.keys(S.elo.base).forEach(k => { r += S.elo.base[k].o; n += S.elo.base[k].n; });
+  L.g.forEach(q => { if (q.ed != null) { r += q.ed; n++; } });
+  return { rating: Math.max(FLOOR, Math.round(r)), n };
+}
+/** Brings the cached rating in the stats up to the log (after a merge, an import, a restore). */
+function syncElo(S, L) { const e = eloOf(S, L); S.elo.rating = e.rating; S.elo.games = e.n; S.elo.peak = Math.max(S.elo.peak, e.rating); return e; }
 
 // ---------- levels ----------
 function cleanLevels(list) {
@@ -157,7 +181,8 @@ function checkAchievements(last) {
 function recordResult(o) {
   o = o || {};
   if (!st) load();
-  if (logFinish(o) === 'dup') return { unlocked: [], elo: null, streak: st.streak, daily: null, dup: true };
+  const rec = logFinish(o);
+  if (rec === 'dup') return { unlocked: [], elo: null, streak: st.streak, daily: null, dup: true };
   const mode = String(o.mode || 'computer').slice(0, 30);
   const draw = !!o.draw;
   const r = draw ? 'd' : o.won === true ? 'w' : o.won === false ? 'l' : 'p';
@@ -172,10 +197,13 @@ function recordResult(o) {
   let elo = null;
   if (lv && r !== 'p' && !cfg.elo) { const bl = st.byLevel[lv.id] || (st.byLevel[lv.id] = blankRec()); bl.g++; bl[r]++; }
   if (lv && r !== 'p' && cfg.elo) {
-    const before = st.elo.rating, s = r === 'w' ? 1 : r === 'd' ? 0.5 : 0;
-    st.elo.rating = eloStep(before, lv.rating, s, st.elo.games);
-    st.elo.games++;
-    st.elo.peak = Math.max(st.elo.peak, st.elo.rating);
+    const L0 = readLog(cfg.game), now = eloOf(st, L0), before = now.rating, s = r === 'w' ? 1 : r === 'd' ? 0.5 : 0;
+    const after = eloStep(before, lv.rating, s, now.n), change = after - before;
+    // the change goes on the game's record; a game kept out of the log adds to this device's base instead
+    const at = rec && rec.i ? L0.g.findIndex(q => q.i === rec.i) : -1;
+    if (at >= 0) { L0.g[at].ed = change; writeLog(cfg.game, L0); }
+    else { const b = st.elo.base[devId()] || (st.elo.base[devId()] = { o: 0, n: 0 }); b.o += change; b.n++; }
+    syncElo(st, readLog(cfg.game));
     elo = { before, after: st.elo.rating, change: st.elo.rating - before };
     const bl = st.byLevel[lv.id] || (st.byLevel[lv.id] = blankRec()); bl.g++; bl[r]++;
   }
@@ -194,6 +222,7 @@ function recordResult(o) {
   const last = { mode, level: lv ? lv.id : null, won: r === 'w', draw: r === 'd', result: r, score: o.score == null ? null : o.score, daily: !!o.daily, dailyNew, elo, extra: isObj(o.extra) ? o.extra : {} };
   const unlocked = checkAchievements(last);
   saveStats();
+  cloudMark(cfg.game, []);
   emit('result');
   // one banner per game, however many unlocked (the rest are named in the panel)
   if (unlocked.length && cfg.toast && !o.quiet) setTimeout(() => banner(unlocked[0], unlocked.length - 1), 900);
@@ -233,6 +262,7 @@ function cleanGame(o) {
   put('n', cnt(o.n) || null); put('f', cnt(o.f) || null); put('v', clip(o.v, 60)); put('k', small(o.k));
   if (Array.isArray(o.o) && o.o.length) out.o = o.o.slice(0, 12).map(q => clip(q, 20) || '?');
   if (small(o.sc) != null) out.sc = small(o.sc);
+  if (small(o.ed) != null) out.ed = small(o.ed);   // rating change of a rated game (kept even when 0: it counts as rated)
   if (Array.isArray(o.os) && o.os.length) out.os = o.os.slice(0, 12).map(small).filter(q => q != null);
   put('sd', clip(o.sd, 24)); put('h', clip(o.h, 40)); put('y', o.y ? 1 : null); put('z', o.z ? 1 : null); put('b', o.b ? 1 : null);
   if (isObj(o.x)) {
@@ -252,6 +282,10 @@ function cleanLog(o) {
   (Array.isArray(o.g) ? o.g : []).forEach(q => { const c = cleanGame(q); if (c && !seen[c.i]) { seen[c.i] = 1; d.g.push(c); } });
   d.g.sort((a, b) => a.e - b.e);
   d.old = cleanRec(o.old);
+  // games rolled into totals: their rating changes (re, rn) and the end time of the newest one (cut)
+  if (num(o.re, 0)) d.re = Math.round(num(o.re, 0) * 100) / 100;
+  if (cnt(o.rn)) d.rn = cnt(o.rn);
+  if (num(o.cut, 0) > 0) d.cut = num(o.cut, 0);
   return d;
 }
 const readLog = g => cleanLog(read(logKey(g)));
@@ -260,6 +294,8 @@ function roll(L, n) {
   for (let k = 0; k < n && L.g.length; k++) {
     let i = L.g.findIndex(q => !q.c); if (i < 0) i = 0;
     const q = L.g.splice(i, 1)[0];
+    if (q.ed != null) { L.re = Math.round((num(L.re, 0) + q.ed) * 100) / 100; L.rn = cnt(L.rn) + 1; }
+    L.cut = Math.max(num(L.cut, 0), q.e);   // a backup copy of a game this old is not brought back in
     if (left(q)) continue;
     L.old.g++; if (q.r === 'w') L.old.w++; else if (q.r === 'd') L.old.d++; else if (q.r !== 'p') L.old.l++;
   }
@@ -282,6 +318,7 @@ function addGame(q) {
   if (at >= 0) { if (L.g[at].r !== 'a') return 'dup'; c = Object.assign({}, L.g[at], c); L.g.splice(at, 1); }   // finished after all (second tab)
   L.g.push(c); L.g.sort((a, b) => a.e - b.e);
   writeLog(cfg.game, L);
+  cloudMark(cfg.game, [c.e]);
   return c;
 }
 /** First run with the log: the old "recent" list (30 games at most) comes in as regular games, day only. */
@@ -604,21 +641,397 @@ function importJSON(text) {
   names.forEach(k => {
     const theirs = cleanStats(o.games[k]);
     const fl = isObj(o.logs) && isObj(o.logs[k]) ? cleanLog(o.logs[k]) : null;
-    if (!fl) { write(gameKey(k), theirs); return; }
+    if (!fl) { migrate(theirs, readLog(k), 'imp' + hash(JSON.stringify(theirs.elo)).toString(36)); syncElo(theirs, readLog(k)); write(gameKey(k), theirs); cloudMark(k, []); return; }
     const mine = cleanStats(read(gameKey(k))), L = readLog(k);
+    migrate(mine, L, devId()); migrate(theirs, fl, 'imp' + hash(JSON.stringify(theirs.elo)).toString(36));
     const here = new Set(L.g.map(q => q.i)), there = new Set(fl.g.map(q => q.i));
     const fresh = fl.g.filter(q => !here.has(q.i)), only = L.g.filter(q => !there.has(q.i));
     const big = theirs.games >= mine.games, s = big ? theirs : mine;   // start from the longer history, add what it lacks
     (big ? only : fresh).forEach(q => tally(s, q));
     s.ach = Object.assign({}, big ? mine.ach : theirs.ach, s.ach);
+    // a file that adds no games (e.g. this device's own export) leaves the rating alone
+    s.elo.base = fresh.length ? Object.assign({}, theirs.elo.base, mine.elo.base) : mine.elo.base; s.elo.mig = 1;
     L.g = L.g.concat(fresh).sort((a, b) => a.e - b.e);
     if (big) L.old = fl.old;
     added += fresh.length;
+    syncElo(s, L);
     write(gameKey(k), s); writeLog(k, L);
+    cloudMark(k, fresh.map(q => q.e));
   });
   st = cleanStats(read(gameKey(cfg.game)));
   emit('import');
   return { ok: true, games: names, added };
+}
+
+// ---------- cloud backup (2.1) ----------
+// Tim 2026-12-15: "I really don't want any data being deleted even if I don't use the cite for 7 days. Also I
+// don't want to manually export/backup data". Signed in with Google (once per device), every game's log and
+// stats copy themselves to the free Firebase project th-board-games, and come back after Safari wipes the device:
+//   games/{game}/users/{uid}/log/{YYYY-MM}   { data: JSON list of that month's records (UTC), n, more, by, updatedAt }
+//   games/{game}/users/{uid}/log/{YYYY-MM_2} overflow parts of a month over ~450 KB (more = how many)
+//   games/{game}/users/{uid}/log/stats       { data: JSON of the stats record, by, updatedAt }
+//   backup/{uid}                             { games: [game ids with a backup], updatedAt }  (private index for syncAll)
+//   profiles/{uid}                           { name, avatar, createdAt, updatedAt }  (seen by signed-in players)
+// Merged by record id (exact, never double-counted). A visit reads only docs changed since the last one.
+// Not signed in = no network at all, exactly as before. Nothing is ever deleted in the cloud.
+const CLOUD_KEY = 'pfcloud';             // not "profile:…", so allGames() never mistakes it for a game
+const FB_CONFIG = {                      // public by design (it names the project; the rules are the boundary)
+  apiKey: 'AIzaSyBUqX7BtfcOQjp8VeFa0D8YKnjuh-cgn2A', authDomain: 'th-board-games.firebaseapp.com', projectId: 'th-board-games',
+  storageBucket: 'th-board-games.firebasestorage.app', messagingSenderId: '595827640712', appId: '1:595827640712:web:f992e21a46f453ee0ad23d',
+};
+const FB_CDN = 'https://www.gstatic.com/firebasejs/12.16.0/';
+const FB_APP = 'game-profile';           // its own login, apart from online play's anonymous one
+const PART_MAX = 450000;                 // characters per chunk doc (Firestore's cap is 1 MiB; the rules allow 700 000)
+const BUDGET = { r: 1500, w: 300 };      // per device per day: far under the free 50k reads / 20k writes
+const PUSH_DELAY = 1500;
+const cloudId = g => String(g || '').toLowerCase().replace(/_/g, '-').replace(/[^a-z0-9-]/g, '').slice(0, 32);
+const monthOf = e => { const d = new Date(e * 1000); return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0'); };
+const MONTH_RE = /^\d{4}-\d{2}$/;
+const tsAfter = (a, b) => !!a && (!b || a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]));   // [seconds, nanos]
+const isTs = t => Array.isArray(t) && t.length === 2 && t.every(v => Number.isInteger(v) && v >= 0);
+
+function cloudState() {
+  const o = isObj(read(CLOUD_KEY)) ? read(CLOUD_KEY) : {};
+  const s = { dev: typeof o.dev === 'string' && /^[a-z0-9]{6,16}$/.test(o.dev) ? o.dev : '', uid: str(o.uid, 128, ''), on: o.on ? 1 : 0,
+    all: str(o.all, 128, ''), pn: str(o.pn, 60, ''), idx: [], pull: {}, q: {}, day: str(o.day, 10, ''), r: cnt(o.r), w: cnt(o.w), last: num(o.last, 0) };
+  if (Array.isArray(o.idx)) s.idx = o.idx.filter(v => typeof v === 'string').slice(0, 200);
+  if (isObj(o.pull)) Object.keys(o.pull).forEach(g => { if (isTs(o.pull[g])) s.pull[g] = o.pull[g]; });
+  if (isObj(o.q)) Object.keys(o.q).forEach(g => { if (Array.isArray(o.q[g])) s.q[g] = o.q[g].filter(m => m === '*' || MONTH_RE.test(m)).slice(0, 600); });
+  return s;
+}
+const saveCloud = s => write(CLOUD_KEY, s);
+/** This browser's id (for the pre-2.1 rating offset and to know its own cloud writes). */
+function devId() { const s = cloudState(); if (!s.dev) { s.dev = (Math.random().toString(36).slice(2) + Date.now().toString(36)).slice(0, 12).replace(/[^a-z0-9]/g, '0').padEnd(8, '0'); saveCloud(s); } return s.dev; }
+
+// ---- the queue: months (and '*' = stats only) still to send, per game; kept in storage, so offline is fine ----
+function cloudMark(g, ends) {
+  const s = cloudState(); if (!s.on) return;
+  const q = s.q[g] || (s.q[g] = []);
+  (ends.length ? ends.map(monthOf) : ['*']).forEach(m => { if (!q.includes(m)) q.push(m); });
+  saveCloud(s); cloudSoon();
+}
+/** Same game in two copies: is c the better one? Finished beats left, then the later end, then the one with a rating change. */
+function recBetter(h, c) {
+  if ((h.r === 'a') !== (c.r === 'a')) return h.r === 'a';
+  if (c.e !== h.e) return c.e > h.e;
+  return h.ed == null && c.ed != null;
+}
+/** Merge two lists of records by id: a finished game beats a left one, else the later end wins. */
+function mergeRecs(a, b) {
+  const m = new Map();
+  a.concat(b).forEach(q => {
+    const c = cleanGame(q); if (!c) return;
+    const h = m.get(c.i);
+    if (!h || recBetter(h, c)) m.set(c.i, c);
+  });
+  return [...m.values()].sort((x, y) => x.e - y.e || (x.i < y.i ? -1 : 1));
+}
+/** One month's records -> chunk docs of at most PART_MAX characters each: [{ id, data, n }]. */
+function packMonth(m, recs) {
+  const parts = []; let cur = [], size = 2;
+  recs.forEach(q => { const t = JSON.stringify(q); if (cur.length && size + t.length + 1 > PART_MAX) { parts.push(cur); cur = []; size = 2; } cur.push(q); size += t.length + 1; });
+  if (cur.length || !parts.length) parts.push(cur);
+  return parts.map((p, k) => ({ id: k ? `${m}_${k + 1}` : m, data: JSON.stringify(p), n: p.length }));
+}
+const parseRecs = t => { try { const a = JSON.parse(t); return Array.isArray(a) ? a.map(cleanGame).filter(Boolean) : []; } catch (e) { return []; } };
+
+/** Records (and maybe a stats record) from the cloud go into this device's copy of game g.
+ *  A device with nothing for g (wiped, new) takes the cloud's stats as they are; otherwise new games are
+ *  added to the totals one by one (tally), awards and pre-2.1 rating offsets are put together. */
+function mergeIn(g, recs, cloudStats) {
+  let S = cleanStats(read(gameKey(g)));
+  const L = readLog(g), blank = !S.games && !L.g.length && !L.old.g;
+  const have = new Map(L.g.map(q => [q.i, q])), fresh = [];
+  recs.forEach(q => {
+    const h = have.get(q.i);
+    if (h) {
+      const [w] = mergeRecs([h], [q]);
+      if (w !== h && JSON.stringify(w) !== JSON.stringify(h)) { L.g[L.g.indexOf(h)] = w; have.set(q.i, w); if (left(h) && !left(w) && !blank) tally(S, w); }
+      return;
+    }
+    if (L.cut && q.e <= L.cut) return;   // rolled into totals here already
+    L.g.push(q); have.set(q.i, q); fresh.push(q);
+  });
+  if (blank && cloudStats) S = cleanStats(cloudStats);
+  else {
+    fresh.forEach(q => tally(S, q));
+    if (cloudStats) {
+      const c = cleanStats(cloudStats);
+      Object.keys(c.ach).forEach(k => { if (!S.ach[k] || c.ach[k] < S.ach[k]) S.ach[k] = c.ach[k]; });
+      Object.keys(c.elo.base).forEach(k => { if (!S.elo.base[k]) S.elo.base[k] = c.elo.base[k]; });
+      Object.keys(c.daily.days).forEach(k => { if (!S.daily.days[k]) S.daily.days[k] = c.daily.days[k]; });
+      S.daily.best = Math.max(S.daily.best, c.daily.best); S.bestStreak = Math.max(S.bestStreak, c.bestStreak);
+      S.elo.peak = Math.max(S.elo.peak, c.elo.peak);
+      if (c.first && (!S.first || c.first < S.first)) S.first = c.first;
+    }
+  }
+  S.elo.mig = 1;
+  L.g.sort((a, b) => a.e - b.e);
+  syncElo(S, L);
+  writeLog(g, L); write(gameKey(g), S);
+  if (st && g === cfg.game) { st = S; emit('cloud'); if (ov && ov.isConnected && !editing) draw(); }
+  return fresh.length;
+}
+
+// ---- the link to Firestore: the real SDK, or a stand-in for tests (Profile.cloud._use) ----
+let fb = null, fbLoad = null, adapter = null, cuser = null, emu = null;
+const cloud = { status: 'off', error: '', busy: 0 };
+let csubs = [], timer = null, running = null;
+function cemit() { csubs.slice().forEach(fn => { try { fn(cloudInfo()); } catch (e) { /* ignore */ } }); if (ov && editing) { const b = ov.querySelector('.pf-cloud'); if (b) b.outerHTML = cloudHTML(); } }
+function setStatus(s, err) { cloud.status = s; cloud.error = err || ''; cemit(); }
+function emuFromUrl() { try { const m = /[?&]emu=([^&:]+):(\d+):(\d+)/.exec(G.location.search); return m ? { host: m[1], authPort: +m[2], firestorePort: +m[3] } : null; } catch (e) { return null; } }
+function cloudLoad() {
+  if (adapter) return Promise.resolve(true);
+  if (fbLoad) return fbLoad;
+  emu = emu || emuFromUrl();
+  if (cloud.status === 'off') setStatus('loading');
+  fbLoad = (async () => {
+    let A, U, F;
+    try { [A, U, F] = await Promise.all([import(FB_CDN + 'firebase-app.js'), import(FB_CDN + 'firebase-auth.js'), import(FB_CDN + 'firebase-firestore.js')]); }
+    catch (e) { fbLoad = null; setStatus('offline', 'Needs the internet.'); return false; }
+    const old = A.getApps().find(a => a.name === FB_APP), app = old || A.initializeApp(FB_CONFIG, FB_APP);
+    const auth = U.getAuth(app), db = F.getFirestore(app);
+    if (emu && !old) { U.connectAuthEmulator(auth, `http://${emu.host}:${emu.authPort}`, { disableWarnings: true }); F.connectFirestoreEmulator(db, emu.host, emu.firestorePort); }
+    fb = { A, U, F, auth, db };
+    adapter = sdkAdapter(fb);
+    await auth.authStateReady();
+    U.onAuthStateChanged(auth, u => authChanged(u && !u.isAnonymous ? u : null));
+    authChanged(auth.currentUser && !auth.currentUser.isAnonymous ? auth.currentUser : null);
+    return true;
+  })();
+  return fbLoad;
+}
+function sdkAdapter({ F, db }) {
+  const logCol = (g, uid) => F.collection(db, 'games', g, 'users', uid, 'log');
+  const ts = t => (t && t.seconds != null ? [t.seconds, t.nanoseconds] : null);
+  return {
+    async changed(g, uid, since) {
+      const s = since || [0, 0];
+      const snap = await F.getDocs(F.query(logCol(g, uid), F.where('updatedAt', '>', new F.Timestamp(s[0], s[1]))));
+      return snap.docs.map(d => { const v = d.data(); return { id: d.id, data: v.data, more: v.more || 0, by: v.by || '', t: ts(v.updatedAt) }; });
+    },
+    txn(g, uid, fn) {
+      return F.runTransaction(db, async tx => {
+        const get = async id => { const s = await tx.get(F.doc(logCol(g, uid), id)); if (!s.exists()) return null; const v = s.data(); return { id, data: v.data, more: v.more || 0, by: v.by || '', t: ts(v.updatedAt) }; };
+        const put = (id, o) => tx.set(F.doc(logCol(g, uid), id), Object.assign({}, o, { updatedAt: F.serverTimestamp() }));
+        return fn(get, put);
+      });
+    },
+    async index(uid) { const s = await F.getDoc(F.doc(db, 'backup', uid)); return s.exists() && Array.isArray(s.data().games) ? s.data().games : []; },
+    addIndex: (uid, g) => F.setDoc(F.doc(db, 'backup', uid), { games: F.arrayUnion(g), updatedAt: F.serverTimestamp() }, { merge: true }),
+    async profile(uid, want) {
+      const ref = F.doc(db, 'profiles', uid), s = await F.getDoc(ref);
+      if (!s.exists()) { await F.setDoc(ref, { name: want.name, avatar: want.avatar, createdAt: F.serverTimestamp(), updatedAt: F.serverTimestamp() }); return { name: want.name, avatar: want.avatar, created: true }; }
+      return s.data();
+    },
+    setProfile: (uid, o) => F.updateDoc(F.doc(db, 'profiles', uid), { name: o.name, avatar: o.avatar, updatedAt: F.serverTimestamp() }),
+  };
+}
+
+// ---- budget: this device's reads and writes today; past the cap, syncing waits for tomorrow ----
+function spend(r, w, dry) {
+  const s = cloudState(), t = today();
+  if (s.day !== t) { s.day = t; s.r = 0; s.w = 0; }
+  if (s.r + r > BUDGET.r || s.w + w > BUDGET.w) { const e = new Error('budget'); e.code = 'budget'; throw e; }
+  if (!dry) { s.r += r; s.w += w; saveCloud(s); }
+}
+
+/** Pull what changed in game g since the last visit. Returns the number of new games. */
+async function pullGame(g) {
+  const k = cloudId(g); if (!k || !cuser) return 0;
+  spend(1, 0, true);
+  const since = cloudState().pull[g];
+  const docs = await adapter.changed(k, cuser.uid, since);
+  spend(Math.max(1, docs.length), 0);
+  if (!docs.length) return 0;
+  let recs = [], stats = null, top = since;
+  docs.forEach(d => {
+    if (tsAfter(d.t, top)) top = d.t;
+    if (d.id === 'stats') { try { stats = JSON.parse(d.data); } catch (e) { /* bad doc: skip */ } } else recs = recs.concat(parseRecs(d.data));
+  });
+  const n = mergeIn(g, recs, stats);
+  const s = cloudState(); if (top) s.pull[g] = top; saveCloud(s);
+  return n;
+}
+/** Send game g's queued months + its stats in one transaction (merged with what the cloud has). */
+async function pushGame(g) {
+  const k = cloudId(g); if (!k || !cuser) return false;
+  const months = (cloudState().q[g] || []).slice(); if (!months.length) return false;
+  const real = months.filter(m => m !== '*');
+  spend(1 + real.length, 1 + real.length, true);
+  const L = readLog(g), S = cleanStats(read(gameKey(g))), dev = devId(), since = cloudState().pull[g];
+  let reads = 0, writes = 0;
+  await adapter.txn(k, cuser.uid, async (get, put) => {
+    reads = 0; writes = 0;
+    const sd = await get('stats'); reads++;
+    // another device wrote after our last pull: pull first (its games must be counted here), then try again
+    if (sd && sd.by !== dev && tsAfter(sd.t, since)) { const e = new Error('behind'); e.code = 'behind'; throw e; }
+    for (const m of real) {
+      const main = await get(m); reads++;
+      let remote = main ? parseRecs(main.data) : [];
+      for (let j = 2; main && j <= main.more + 1; j++) { const p = await get(`${m}_${j}`); reads++; if (p) remote = remote.concat(parseRecs(p.data)); }
+      const parts = packMonth(m, mergeRecs(remote, L.g.filter(q => monthOf(q.e) === m)));
+      const more = Math.max(parts.length - 1, main ? main.more : 0);
+      for (let j = 0; j <= more; j++) {
+        const p = parts[j] || { id: j ? `${m}_${j + 1}` : m, data: '[]', n: 0 };   // never delete: an emptied part stays as []
+        put(p.id, j ? { data: p.data, n: p.n, by: dev } : { data: p.data, n: p.n, more, by: dev }); writes++;
+      }
+    }
+    put('stats', { data: JSON.stringify(S), by: dev }); writes++;
+  });
+  spend(reads, writes);
+  const s = cloudState(); s.q[g] = (s.q[g] || []).filter(m => !months.includes(m)); if (!s.q[g].length) delete s.q[g];
+  if (!s.idx.includes(k)) { await adapter.addIndex(cuser.uid, k); spend(0, 1); s.idx.push(k); }
+  s.last = Date.now(); saveCloud(s);
+  return true;
+}
+async function syncGame(g) {
+  for (let t = 0; t < 3; t++) {
+    await pullGame(g);
+    try { await pushGame(g); return; } catch (e) { if (e.code !== 'behind') throw e; }
+  }
+}
+/** Every month of every game on this device goes in the queue (first sign-in: back up everything). */
+function queueAll(games) {
+  const s = cloudState();
+  games.forEach(g => {
+    const q = s.q[g] || (s.q[g] = []);
+    readLog(g).g.forEach(r => { const m = monthOf(r.e); if (!q.includes(m)) q.push(m); });
+    if (!q.includes('*') && cleanStats(read(gameKey(g))).games) q.push('*');
+    if (!q.length) delete s.q[g];
+  });
+  saveCloud(s);
+}
+const localGames = () => { const out = {}; allGames().forEach(q => { out[q.game] = 1; }); Object.keys(cloudState().q).forEach(g => { out[g] = 1; }); return Object.keys(out); };
+/** One run: this page's game (or every game), then anything still queued. Runs one at a time. */
+function runSync(all) {
+  if (running) return running.then(() => runSync(all));
+  running = (async () => {
+    if (!cuser) return { ok: false, error: 'Not signed in.' };
+    cloud.busy++; setStatus('syncing');
+    let err = '';
+    try {
+      await ensureProfile();
+      const s = cloudState();
+      let games = [];
+      if (all || s.all !== cuser.uid) {
+        if (s.all !== cuser.uid) queueAll(localGames());
+        spend(1, 0); const idx = await adapter.index(cuser.uid);
+        const s2 = cloudState(); s2.idx = idx.slice(0, 200); saveCloud(s2);
+        games = [...new Set(localGames().concat(idx))];
+      } else if (cfg.game && cfg.game !== 'game') games = [cfg.game];
+      games = [...new Set(games.concat(Object.keys(cloudState().q)))];
+      for (const g of games) await syncGame(g);
+      const s3 = cloudState(); s3.all = cuser.uid; saveCloud(s3);
+    } catch (e) {
+      err = e.code === 'budget' ? 'paused' : (/unavailable|network|offline/i.test(String(e.code || e.message)) ? 'offline' : 'error');
+      if (err === 'error') cloud.error = String(e.message || e).slice(0, 200);
+    }
+    cloud.busy--;
+    setStatus(err || 'ok', err === 'paused' ? 'Paused until tomorrow.' : err === 'offline' ? 'Offline: saved here, sent later.' : err ? cloud.error : '');
+    return { ok: !err, status: cloud.status };
+  })();
+  const p = running; p.then(() => { if (running === p) running = null; });
+  return p;
+}
+function cloudSoon() {
+  if (!cuser) return;
+  clearTimeout(timer);
+  timer = setTimeout(() => { timer = null; runSync(false); }, PUSH_DELAY);
+}
+/** profiles/{uid}: made at the first sign-in (name: the one set here, or the Google first name). */
+async function ensureProfile() {
+  const s = cloudState(), want = { name: (me.name || String(cuser.name || '').trim().split(/\s+/)[0] || 'Player').slice(0, 20), avatar: me.avatar };
+  if (s.pn === cuser.uid + '|' + want.name + '|' + want.avatar) return;
+  spend(1, 1, true);
+  if (!s.pn.startsWith(cuser.uid + '|')) {
+    const p = await adapter.profile(cuser.uid, want); spend(1, p.created ? 1 : 0);
+    if (!me.name && p.name) { me.name = str(p.name, 20, ''); if (AVATAR_IDS.includes(p.avatar)) me.avatar = p.avatar; saveMe(); emit('me'); }
+    if (p.name === me.name && p.avatar === me.avatar) { const s2 = cloudState(); s2.pn = cuser.uid + '|' + me.name + '|' + me.avatar; saveCloud(s2); return; }
+  }
+  const now = { name: me.name || want.name, avatar: me.avatar };
+  await adapter.setProfile(cuser.uid, now); spend(0, 1);
+  const s3 = cloudState(); s3.pn = cuser.uid + '|' + now.name + '|' + now.avatar; saveCloud(s3);
+}
+function authChanged(u) {
+  const was = cuser && cuser.uid;
+  cuser = u ? { uid: u.uid, name: u.displayName || '', email: u.email || '' } : null;
+  const s = cloudState();
+  if (cuser) {
+    if (s.uid !== cuser.uid) { s.uid = cuser.uid; s.pull = {}; s.q = {}; s.all = ''; s.pn = ''; s.idx = []; }   // another account: start over
+    s.on = 1; saveCloud(s);
+    if (was !== cuser.uid) runSync(false);
+  } else { if (s.on) { s.on = 0; saveCloud(s); } setStatus('signed-out'); }
+  if (was !== (cuser && cuser.uid)) cemit();
+}
+function cloudInfo() {
+  const s = cloudState();
+  return { user: cuser ? { uid: cuser.uid, name: cuser.name, email: cuser.email } : null, status: cloud.status, error: cloud.error,
+    ready: !!adapter, queued: Object.keys(s.q).length, last: s.last || null, today: s.day === today() ? { reads: s.r, writes: s.w } : { reads: 0, writes: 0 } };
+}
+/** Google sign-in. Call it straight from the tap (no await before it): iPhone Safari only opens a popup
+ *  inside the tap. Call Profile.cloud.load() earlier (e.g. when the page or menu opens) so it is ready. */
+function signIn() {
+  if (!fb) { cloudLoad(); return Promise.resolve({ ok: false, message: 'Still loading. Try again.' }); }
+  const { U, auth } = fb;
+  return U.signInWithPopup(auth, new U.GoogleAuthProvider()).then(r => { authChanged(r.user); return { ok: true }; }, e => {
+    const m = { 'auth/popup-blocked': 'The sign-in window was blocked. Tap again.', 'auth/popup-closed-by-user': 'Sign-in was closed.', 'auth/cancelled-popup-request': 'Sign-in was closed.', 'auth/network-request-failed': 'No connection. Try again.' }[e && e.code];
+    return { ok: false, message: m || 'Sign-in failed. Try again.' };
+  });
+}
+async function signOut() {
+  if (fb) { try { await fb.U.signOut(fb.auth); } catch (e) { /* ignore */ } }
+  const s = cloudState(); s.on = 0; s.uid = ''; s.pull = {}; s.q = {}; s.all = ''; s.pn = ''; s.idx = []; saveCloud(s);
+  cuser = null; setStatus('signed-out');
+  return { ok: true };
+}
+/** Played, wins and rating per game on this device (after a sync it includes every device). For the Hub. */
+function summary() {
+  return allGames().map(q => {
+    const S = cleanStats(read(gameKey(q.game))), L = readLog(q.game);
+    migrate(S, L, devId());
+    const e = eloOf(S, L);
+    return { game: q.game, played: q.games, wins: q.wins, rating: e.n ? e.rating : null, ratingN: e.n, last: q.last };
+  });
+}
+/** Start the cloud if this browser signed in before (no network otherwise). If storage was wiped but a
+ *  Firebase login may still be there (this page has no games at all), look for it too. */
+function cloudBoot() {
+  if (cuser) { cloudSoon(); return; }
+  if (adapter || !G.document) return;
+  if (cloudState().on) { setTimeout(() => cloudLoad(), 0); return; }
+  const blank = st && !st.games && !readLog(cfg.game).g.length;
+  try {
+    if (blank && G.indexedDB && G.indexedDB.databases) G.indexedDB.databases().then(l => { if (l.some(d => d.name === 'firebaseLocalStorageDb')) cloudLoad(); }, () => {});
+  } catch (e) { /* no indexedDB */ }
+}
+const cloudApi = {
+  get user() { return cloudInfo().user; }, get status() { return cloud.status; },
+  info: cloudInfo, load: cloudLoad, signIn, signOut, summary,
+  onChange(fn) { if (typeof fn === 'function') csubs.push(fn); return () => { csubs = csubs.filter(f => f !== fn); }; },
+  /** This page's game + anything queued. */ sync: () => (cuser ? runSync(false) : Promise.resolve({ ok: false, error: 'Not signed in.' })),
+  /** Every game in this browser and every game backed up before (the Hub). */ syncAll: () => (cuser ? runSync(true) : Promise.resolve({ ok: false, error: 'Not signed in.' })),
+  /** { emulator: { host, authPort, firestorePort } } before load(), for tests. */ config(o) { if (o && o.emulator) emu = o.emulator; },
+  /** Emulator only: sign in as a made-up Google user (the Auth emulator accepts an unsigned token). */
+  async _emuSignIn(sub, name) {
+    emu = emu || emuFromUrl();
+    if (!emu) throw new Error('emulator only');
+    await cloudLoad(); const { U, auth } = fb;
+    const r = await U.signInWithCredential(auth, U.GoogleAuthProvider.credential(JSON.stringify({ sub, email: sub + '@example.com', email_verified: true, name })));
+    authChanged(r.user); return running || runSync(false);
+  },
+  /** Tests: a stand-in for Firestore ({ changed, txn, index, addIndex, profile, setProfile }) and a user. */
+  _use(a, u) { adapter = a; fb = null; authChanged(u || null); },
+  _: { mergeRecs, packMonth, mergeIn, monthOf, cloudId, BUDGET, PART_MAX, state: cloudState },
+};
+function cloudHTML() {
+  const i = cloudInfo();
+  if (i.user) {
+    const st2 = { syncing: 'Backing up…', offline: 'Offline: sent later', paused: 'Paused until tomorrow', error: 'Backup failed: tries again later' }[i.status];
+    return `<div class="pf-cloud"><span><b>Backed up</b><small>${esc(i.user.email || i.user.name)}${st2 ? ' · ' + st2 : ''}</small></span><button type="button" class="pf-btn" data-pf="cloud-out">Sign out</button></div>`;
+  }
+  const wait = !i.ready;
+  return `<div class="pf-cloud"><span><b>Back up my games</b><small>${i.status === 'offline' ? 'Needs the internet' : 'Google account, every game'}</small></span><button type="button" class="pf-btn pri" data-pf="cloud-in" ${wait ? 'disabled' : ''}>${wait ? 'Loading…' : 'Sign in'}</button></div>`;
 }
 
 // ---------- read-only snapshot ----------
@@ -862,6 +1275,7 @@ function editHTML() {
     <input type="text" id="pf-name" maxlength="20" autocomplete="nickname" placeholder="Your name" value="${esc(me.name)}">
     <span class="pf-lab">Picture</span>
     <div class="pf-pick" role="radiogroup" aria-label="Picture">${AVATAR_IDS.map(id => `<button type="button" role="radio" aria-checked="${me.avatar === id}" aria-label="${id}" data-av="${id}">${avatarSVG(id, 40)}</button>`).join('')}</div>
+    ${cloudHTML()}
     <div class="pf-row"><button type="button" class="pf-btn" data-pf="export">Export</button><button type="button" class="pf-btn" data-pf="import">Import</button><input type="file" accept="application/json,.json" hidden data-pf="file"><button type="button" class="pf-btn pri" data-pf="done">Done</button></div>
     <div class="pf-msg" aria-live="polite">${blocked ? 'Storage is blocked here: stats last until you close the page.' : ''}</div></div>`;
 }
@@ -899,7 +1313,10 @@ function onClick(e) {
   const k = b.dataset.pf;
   if (statsClick(b, k)) { e.stopPropagation(); return; }
   if (k === 'close') closePanel();
-  else if (k === 'edit') { editing = !editing; draw(); if (editing) { const i = ov.querySelector('#pf-name'); if (i && !matchTouch()) i.focus(); } }
+  else if (k === 'edit') { editing = !editing; draw(); if (editing) { cloudLoad(); const i = ov.querySelector('#pf-name'); if (i && !matchTouch()) i.focus(); } }
+  // the popup opens inside this tap (iPhone Safari blocks it after any wait)
+  else if (k === 'cloud-in') signIn().then(r => { if (!r.ok) msg(r.message); });
+  else if (k === 'cloud-out') signOut().then(() => msg('Signed out. Your games stay on this device.'));
   else if (k === 'done') { editing = false; draw(); }
   else if (k === 'play') { closePanel(); try { cfg.daily.onPlay(); } catch (err) { /* game's problem */ } }
   else if (k === 'export') {
@@ -951,6 +1368,7 @@ function openPanel(o) {
   }
   lastFocus = doc.activeElement;
   draw();
+  if (editing) cloudLoad();
   doc.body.appendChild(ov);
   fitChart();
   doc.addEventListener('keydown', onKey);
@@ -969,8 +1387,8 @@ function closePanel() {
 }
 
 // ---------- identity ----------
-function setName(n) { if (!st) load(); me.name = str(String(n == null ? '' : n), 20, '').trim(); saveMe(); emit('me'); return me.name; }
-function setAvatar(id) { if (!st) load(); if (!AVATAR_IDS.includes(id)) return false; me.avatar = id; saveMe(); emit('me'); return true; }
+function setName(n) { if (!st) load(); me.name = str(String(n == null ? '' : n), 20, '').trim(); saveMe(); emit('me'); cloudSoon(); return me.name; }
+function setAvatar(id) { if (!st) load(); if (!AVATAR_IDS.includes(id)) return false; me.avatar = id; saveMe(); emit('me'); cloudSoon(); return true; }
 
 // ---------- init ----------
 function init(o) {
@@ -994,6 +1412,7 @@ function init(o) {
   if (checkAchievements(null).length) saveStats();
   if (o.onChange) onChange(o.onChange);
   logInit();
+  cloudBoot();
   return Profile;
 }
 function onChange(fn) { if (typeof fn === 'function') subs.push(fn); return () => { subs = subs.filter(f => f !== fn); }; }
@@ -1001,7 +1420,7 @@ function reset() { st = blankStats(); saveStats(); write(logKey(cfg.game), blank
 
 const Profile = {
   version: VERSION, init, recordResult, openPanel, closePanel, onChange, setName, setAvatar, avatarSVG, reset,
-  export: exportJSON, exportAll, import: importJSON, daily,
+  export: exportJSON, exportAll, import: importJSON, daily, cloud: cloudApi,
   // game log + challenge games
   begin, settle, abandon, cancel, used, isChallenge, challengeOn, setChallenge, challengeHTML, markHTML, confirmQuit, refreshChallenge,
   log: () => readLog(cfg.game).g.slice(), openGame: slot => readOpen()[slot || 'g'] || null, allGames,
