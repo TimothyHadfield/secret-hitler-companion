@@ -7,7 +7,7 @@
 (function (G) {
 'use strict';
 if (G.Profile && G.Profile.version) return;
-const VERSION = '2.4.2';
+const VERSION = '2.4.3';
 const ID_KEY = 'profile:me';              // name + avatar, shared by all games on this site
 const gameKey = g => 'profile:' + g;      // one stats record per game
 const START = 1200, K_NEW = 40, K = 24, NEW_GAMES = 10, FLOOR = 100;
@@ -1631,24 +1631,48 @@ function onKey(e) { if (e.key === 'Escape' && ov) closePanel(); }
 // state plus pfBack = how many layers are open there. Back closes the top layer; closing it any other way steps its
 // entry back. A game that adds its own entry for the same layer is left alone (seen by its state having changed).
 const layers = [];
-let stepping = false, pass = false, backWired = false;
+let stepping = false, pass = false, backWired = false, moving = 0, nativeGo = null;   // moving: the game's own history steps on their way
 const depthNow = () => { try { const s = G.history.state; return s && s.pfBack > 0 ? s.pfBack : 0; } catch (e) { return 0; } };
 const placeNow = () => { try { return JSON.stringify(G.history.state) + G.location.href; } catch (e) { return ''; } };
 const wanted = () => layers.filter(l => !l.own).length;
-function goBack(n) { stepping = true; try { G.history.go(-n); } catch (e) { stepping = false; } }
+function goBack(n) { stepping = true; try { (nativeGo || (k => G.history.go(k)))(-n); } catch (e) { stepping = false; } }
+/** The game steps through its history itself (a menu that closes with history.back()): that step isn't the phone's
+ *  Back, even when a box of the kit opened meanwhile. No step after 0.5 s = there was nowhere to go. */
+function watchSteps() {
+  const h = G.history;
+  if (!h || !G.setTimeout || typeof h.go !== 'function' || typeof h.back !== 'function') return;
+  const go = h.go.bind(h), back = h.back.bind(h);
+  let ends = [];
+  const step = f => {
+    const m = {}; ends.push(m); moving = ends.length;
+    G.setTimeout(() => { const i = ends.indexOf(m); if (i >= 0) { ends.splice(i, 1); moving = ends.length; syncBack(); } }, 500);
+    return f();
+  };
+  stepDone = () => { ends.shift(); moving = ends.length; };
+  try { h.back = () => step(back); h.go = n => n ? step(() => go(n)) : go(n); nativeGo = go; } catch (e) { /* this browser won't have it */ }
+}
+let stepDone = () => {};
 function syncBack() {
-  if (stepping || !hasDoc() || !G.history || !G.history.pushState) return;
+  if (stepping || moving ||!hasDoc() || !G.history || !G.history.pushState) return;
   for (const l of layers) if (!l.seen) { l.seen = true; if (l.at && l.at !== placeNow()) l.own = true; }
   const d = depthNow(), w = wanted();
   try {
     if (d < w) for (let i = d + 1; i <= w; i++) G.history.pushState(Object.assign({}, G.history.state, { pfBack: i }), '', G.location.href);
     else if (d > w) goBack(d - w);
   } catch (e) { /* no history here: Back works as it always did */ }
+  for (const l of layers) l.put = true;
 }
 function onPop(e) {
   const mine = () => { if (e.stopImmediatePropagation) e.stopImmediatePropagation(); };
   if (stepping) { stepping = false; if (!pass) mine(); pass = false; later(syncBack); return; }
-  const d = depthNow(), w = wanted();
+  const d = depthNow(), w = wanted(), game = moving > 0;
+  if (game) stepDone();
+  // the game's own step, or a layer that has no entry yet: nothing of ours closes, it gets its entry from here
+  if (game || !layers.every(l => l.own || l.put)) {
+    for (const l of layers) if (!l.seen && l.at) l.at = placeNow();
+    later(syncBack);
+    if (d <= w) return;
+  }
   if (d > w) { mine(); pass = true; goBack(d - w); return; }   // an entry whose layer is already closed: step over it
   if (d === w) return;                                         // the game's own entry
   mine();
@@ -1659,12 +1683,13 @@ function wireBack() {
   if (backWired || !G.addEventListener || !G.document) return;
   backWired = true;
   G.addEventListener('popstate', onPop, true);
+  watchSteps();
   if (depthNow()) later(syncBack);   // reloaded with a layer open
 }
 /** A game's sheet just opened: Back now calls close(). Returns done(): call it whenever the sheet closes. */
 function backStep(close) {
   wireBack();
-  const l = { close, own: false, seen: false, at: stepping ? '' : placeNow() };
+  const l = { close, own: false, seen: false, put: false, at:stepping ? '' : placeNow() };
   layers.push(l); later(syncBack);
   return () => { const i = layers.indexOf(l); if (i >= 0) { layers.splice(i, 1); later(syncBack); } };
 }
@@ -1672,7 +1697,7 @@ function backStep(close) {
 function backGone(f) {
   syncBack();
   let n = 0;
-  const look = () => { if (stepping && n++ < 25 && G.setTimeout) G.setTimeout(look, 20); else f(); };
+  const look = () => { if ((stepping || moving) && n++ < 25 && G.setTimeout) G.setTimeout(look, 20); else f(); };
   look();
 }
 let panelDone = null;
