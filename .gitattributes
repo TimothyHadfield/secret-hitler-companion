@@ -1,0 +1,4 @@
+# shared byte-for-byte copies of the kits: never convert line endings
+js/pwa.js -text
+sw.js -text
+tools/pwa-check.mjs -text
