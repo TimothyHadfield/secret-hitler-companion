@@ -162,6 +162,12 @@ label { font-size: 13px; color: var(--muted); display: block; margin-bottom: 4px
   padding: 2px 4px 6px;
 }
 .menu-top { width: 100%; max-width: 460px; display: flex; align-items: center; justify-content: space-between; }
+/* game icon: back to the menu of all games */
+.hub { display: grid; place-items: center; width: 40px; height: 40px; flex: none; }
+.hub img { display: block; width: 28px; height: 28px; border-radius: 7px; }
+.menu-top .hub { margin: 0 6px 0 -6px; }
+.menu-top .acct-btn { margin-right: auto; }
+@media (min-width: 900px) { .menu-top .hub { position: fixed; top: 10px; left: 12px; margin: 0; } }
 .menu-corner {
   background: transparent; border: 1px solid var(--line); color: var(--ink);
   padding: 8px 12px; border-radius: 10px;
