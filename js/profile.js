@@ -7,7 +7,7 @@
 (function (G) {
 'use strict';
 if (G.Profile && G.Profile.version) return;
-const VERSION = '2.4.1';
+const VERSION = '2.4.2';
 const ID_KEY = 'profile:me';              // name + avatar, shared by all games on this site
 const gameKey = g => 'profile:' + g;      // one stats record per game
 const START = 1200, K_NEW = 40, K = 24, NEW_GAMES = 10, FLOOR = 100;
@@ -473,11 +473,14 @@ function confirmQuit(slot, o) {
     const d = G.document, box = d.createElement('div');
     box.className = 'pf-ov pf-ask';
     box.innerHTML = `<div class="pf-dlg" role="alertdialog" aria-modal="true" aria-label="${ch ? 'Challenge game' : m ? 'Leave' : 'Quit'}"><b>${esc(o.title || (ch ? 'Quit this challenge game?' : m ? 'Leave this game?' : 'Quit this game?'))}</b>${ch || m ? '<p>It counts as a loss.</p>' : '<p></p>'}<div><button type="button" class="pf-btn" data-a="0">Keep playing</button><button type="button" class="pf-btn bad" data-a="1">${esc(o.ok || (m && !ch ? 'Leave' : 'Quit'))}</button></div></div>`;
-    const end = v => { box.remove(); d.removeEventListener('keydown', key, true); if (v && m) matchLeave().then(() => done(true)); else done(v); };
+    let off = null, ended = false;
+    // the answer waits for the box's own history entry to be gone: the game may change its history right after it
+    const end = v => { if (ended) return; ended = true; box.remove(); d.removeEventListener('keydown', key, true); const say = () => { if (v && m) matchLeave().then(() => done(true)); else done(v); }; if (off) { off(); backGone(say); } else say(); };
     const key = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); end(false); } };
     box.addEventListener('click', e => { e.stopPropagation(); if (e.target === box) end(false); const b = e.target.closest && e.target.closest('[data-a]'); if (b) end(b.dataset.a === '1'); });
     d.addEventListener('keydown', key, true);
     d.body.appendChild(box);
+    off = backStep(() => { off = null; end(false); });   // the phone's Back = Keep playing
     const f = box.querySelector('[data-a="0"]'); if (f) f.focus({ preventScroll: true });
   });
 }
@@ -1664,6 +1667,13 @@ function backStep(close) {
   const l = { close, own: false, seen: false, at: stepping ? '' : placeNow() };
   layers.push(l); later(syncBack);
   return () => { const i = layers.indexOf(l); if (i >= 0) { layers.splice(i, 1); later(syncBack); } };
+}
+/** f() once the entries of closed layers are gone (at once when there are none; 0.5 s at most). */
+function backGone(f) {
+  syncBack();
+  let n = 0;
+  const look = () => { if (stepping && n++ < 25 && G.setTimeout) G.setTimeout(look, 20); else f(); };
+  look();
 }
 let panelDone = null;
 function openPanel(o) {
