@@ -335,7 +335,9 @@
       $(s).classList.toggle("hidden", s !== id)
     );
     if (id === "menuScreen") renderMenu();
+    if (hbDone && id !== "rulesScreen" && id !== "theoryScreen") { const d = hbDone; hbDone = null; d(); }
   }
+  let hbDone = null; // Rules / Game theory is open: the phone's Back does what its ← does (profile kit's backStep)
 
   // Navigation. The main menu is home; Players and Statistics are pages you step
   // INTO, and the top-left ← returns to whatever you came from (a small stack, so
@@ -418,6 +420,7 @@
     const st = hbState[kind];
     st.catId = null; st.chatOpen = false; st.editing = false; st.pendingNew = null;
     navTo(HB[kind].screen); renderHandbook(kind);
+    if (window.Profile && !hbDone) hbDone = Profile.backStep(navBack);
     refreshHandbook(kind); // pull the admin's latest shared edits (public read)
   }
   // Pull the shared content (public read — works signed-out) and cache it.
@@ -5159,7 +5162,8 @@
         "<p class=\"tip\">Settings → Fast computers skips their thinking pauses.</p>" },
     ],
   };
-  function openLiveRules() { if (window.COACH) COACH.rules(LIVE_RULES); }
+  // onClose + backStep (profile kit): the phone's Back closes the rules
+  function openLiveRules() { if (window.COACH) COACH.rules(Object.assign({}, LIVE_RULES, { onClose: window.Profile && Profile.backStep(() => COACH.closeRules()) })); }
 
   const SOLO_TOUR_ID = "sh-solo-first";
   let soloTour = null;

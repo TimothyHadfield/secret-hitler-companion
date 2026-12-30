@@ -7,7 +7,7 @@
 (function (G) {
 'use strict';
 if (G.Profile && G.Profile.version) return;
-const VERSION = '2.1.0';
+const VERSION = '2.4.1';
 const ID_KEY = 'profile:me';              // name + avatar, shared by all games on this site
 const gameKey = g => 'profile:' + g;      // one stats record per game
 const START = 1200, K_NEW = 40, K = 24, NEW_GAMES = 10, FLOOR = 100;
@@ -454,7 +454,7 @@ const isChallenge = slot => !!sticky[slot || 'g'];
 const CHAL_NOTE = 'Counted apart. Quitting is a loss.';
 /** The new-game switch, as HTML. Or put <div data-pf-challenge></div> in the page: the kit fills it. */
 const challengeHTML = () => `<label class="pf-chal"><span><b>Challenge game</b><small>${esc(cfg.log.note || CHAL_NOTE)}</small></span><input type="checkbox" role="switch" data-pf-chal ${challengeOn() ? 'checked' : ''}><i></i></label>`;
-const markHTML = slot => (isChallenge(slot) ? '<span class="pf-mark">Challenge</span>' : '');
+const markHTML = slot => (isChallenge(slot) ? '<span class="pf-mark">Challenge</span>' : '') + (slot === 'online' && matchRated() ? '<span class="pf-mark">Rated</span>' : '');
 function refreshChallenge() {
   if (!hasDoc()) return;
   const on = challengeOn();
@@ -462,16 +462,18 @@ function refreshChallenge() {
   G.document.querySelectorAll('[data-pf-chal]').forEach(n => { if (n.checked !== on) n.checked = on; });
   G.document.querySelectorAll('[data-pf-mark]').forEach(n => { const h = markHTML(n.dataset.pfMark || 'g'); if (n.innerHTML !== h) n.innerHTML = h; n.hidden = !h; });
 }
-/** Before leaving or replacing a game: resolves true at once unless it is a challenge game still going. */
+/** Before leaving or replacing a game: resolves true at once unless it is a challenge game still going, or (slot
+ *  'online') a game against a friend that counts: yes to that one = the loss is sent before this resolves.
+ *  always: true = ask for a normal game too, without the line about a loss. */
 function confirmQuit(slot, o) {
-  const q = readOpen()[slot || 'g'];
-  if (!q || !q.c || !hasDoc()) return Promise.resolve(true);
   o = o || {};
+  const q = readOpen()[slot || 'g'], ch = !!(q && q.c), m = slot === 'online' && matchLeaving();
+  if (!hasDoc() || !(ch || m || o.always)) return Promise.resolve(true);
   return new Promise(done => {
     const d = G.document, box = d.createElement('div');
     box.className = 'pf-ov pf-ask';
-    box.innerHTML = `<div class="pf-dlg" role="alertdialog" aria-modal="true" aria-label="Challenge game"><b>${esc(o.title || 'Quit this challenge game?')}</b><p>It counts as a loss.</p><div><button type="button" class="pf-btn" data-a="0">Keep playing</button><button type="button" class="pf-btn bad" data-a="1">${esc(o.ok || 'Quit')}</button></div></div>`;
-    const end = v => { box.remove(); d.removeEventListener('keydown', key, true); done(v); };
+    box.innerHTML = `<div class="pf-dlg" role="alertdialog" aria-modal="true" aria-label="${ch ? 'Challenge game' : m ? 'Leave' : 'Quit'}"><b>${esc(o.title || (ch ? 'Quit this challenge game?' : m ? 'Leave this game?' : 'Quit this game?'))}</b>${ch || m ? '<p>It counts as a loss.</p>' : '<p></p>'}<div><button type="button" class="pf-btn" data-a="0">Keep playing</button><button type="button" class="pf-btn bad" data-a="1">${esc(o.ok || (m && !ch ? 'Leave' : 'Quit'))}</button></div></div>`;
+    const end = v => { box.remove(); d.removeEventListener('keydown', key, true); if (v && m) matchLeave().then(() => done(true)); else done(v); };
     const key = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); end(false); } };
     box.addEventListener('click', e => { e.stopPropagation(); if (e.target === box) end(false); const b = e.target.closest && e.target.closest('[data-a]'); if (b) end(b.dataset.a === '1'); });
     d.addEventListener('keydown', key, true);
@@ -482,6 +484,7 @@ function confirmQuit(slot, o) {
 let wired = false;
 function logInit() {
   if (!hasDoc()) return;
+  wireBack();
   refreshChallenge();
   if (!wired) {
     wired = true;
@@ -494,7 +497,7 @@ function logInit() {
   // the Hub links here with ?stats
   try {
     const u = new URL(G.location.href);
-    if (u.searchParams.has('stats')) { u.searchParams.delete('stats'); G.history.replaceState(G.history.state, '', u.href); setTimeout(() => openPanel({ tab: 'stats' }), 0); }
+    if (u.searchParams.has('stats')) { u.searchParams.delete('stats'); G.history.replaceState(G.history.state, '', u.href); setTimeout(() => openPanel({ tab: 'stats', link: true }), 0); }
   } catch (e) { /* no URL here */ }
 }
 
@@ -911,7 +914,7 @@ function runSync(all) {
     cloud.busy++; setStatus('syncing');
     let err = '';
     try {
-      await ensureProfile();
+      try { await ensureProfile(); } catch (e) { if (!refused(e)) throw e; }   // a name that can't be saved never holds up the backup (tried again next sync)
       const s = cloudState();
       let games = [];
       if (all || s.all !== cuser.uid) {
@@ -923,6 +926,7 @@ function runSync(all) {
       games = [...new Set(games.concat(Object.keys(cloudState().q)))];
       for (const g of games) await syncGame(g);
       const s3 = cloudState(); s3.all = cuser.uid; saveCloud(s3);
+      if (matchDb()) { if (all) await syncMatches(); else await flushSays(); }   // games between friends: the Hub reads them all, a game page only sends what's left
     } catch (e) {
       err = e.code === 'budget' ? 'paused' : (/unavailable|network|offline/i.test(String(e.code || e.message)) ? 'offline' : 'error');
       if (err === 'error') cloud.error = String(e.message || e).slice(0, 200);
@@ -939,13 +943,19 @@ function cloudSoon() {
   clearTimeout(timer);
   timer = setTimeout(() => { timer = null; runSync(false); }, PUSH_DELAY);
 }
+const refused = e => /permission-denied/.test(String((e && e.code) || ''));
 /** profiles/{uid}: made at the first sign-in (name: the one set here, or the Google first name). */
 async function ensureProfile() {
   const s = cloudState(), want = { name: (me.name || String(cuser.name || '').trim().split(/\s+/)[0] || 'Player').slice(0, 20), avatar: me.avatar };
   if (s.pn === cuser.uid + '|' + want.name + '|' + want.avatar) return;
   spend(1, 1, true);
   if (!s.pn.startsWith(cuser.uid + '|')) {
-    const p = await adapter.profile(cuser.uid, want); spend(1, p.created ? 1 : 0);
+    // Safari can drop the write's connection after the server took it; Firestore then sends it again and the
+    // rules refuse the second one (createdAt is set once). So a refusal means: look again, the doc may be there.
+    let p;
+    try { p = await adapter.profile(cuser.uid, want); }
+    catch (e) { if (!refused(e)) throw e; spend(1, 1); p = await adapter.profile(cuser.uid, want); }
+    spend(1, p.created ? 1 : 0);
     if (!me.name && p.name) { me.name = str(p.name, 20, ''); if (AVATAR_IDS.includes(p.avatar)) me.avatar = p.avatar; saveMe(); emit('me'); }
     if (p.name === me.name && p.avatar === me.avatar) { const s2 = cloudState(); s2.pn = cuser.uid + '|' + me.name + '|' + me.avatar; saveCloud(s2); return; }
   }
@@ -1033,6 +1043,267 @@ function cloudHTML() {
   const wait = !i.ready;
   return `<div class="pf-cloud"><span><b>Back up my games</b><small>${i.status === 'offline' ? 'Needs the internet' : 'Google account, every game'}</small></span><button type="button" class="pf-btn pri" data-pf="cloud-in" ${wait ? 'disabled' : ''}>${wait ? 'Loading…' : 'Sign in'}</button></div>`;
 }
+
+// ---------- games between two friends (2.2) ----------
+// Tim 2026-12-18: "I think maybe also making elos to certain games could be cool". Plan: docs/friends-elo-plan.md, phase 4.
+// An online game between two signed-in friends is also written to matches/{game_code_roomCreatedAt}, under each
+// player's own Google login (the room's seats stay anonymous). Both claim it as the game starts; at the end each adds
+// their own result once, and it counts only when both say the same thing. From those docs come the head-to-head
+// record and the friend rating (apart from the rating against the computer levels), so every device works out the
+// same numbers. A guest, a stranger or an old build of the page never claims, so such a game simply doesn't count.
+//   matches/{id} { game, code, v (rule set), std (rated), members: [uid, uid], p: { uid: { seat, r, n, say } }, createdAt, updatedAt }
+//   pfmatches (this browser's copy) { uid, t: last change seen, fr: 1 = has a friend, m: { id: … }, q: { id: result still to send } }
+const MATCH_KEY = 'pfmatches', MATCH_RE = /^[a-z0-9-]{1,32}_[A-Z0-9]{2,8}_\d{13}$/, CLAIM_MS = 62000, TAIL_MS = 30000, MAX_MATCHES = 3000, MATCH_PAGE = 200;
+const SAY = ['w', 'l', 'd'];
+let mstore = null, mcur = null;
+function matchBook() {
+  const o = read(MATCH_KEY), uid = cloudState().uid, b = { uid, t: null, fr: 0, m: {}, q: {} };
+  if (!isObj(o) || !uid || o.uid !== uid) return b;
+  if (isTs(o.t)) b.t = o.t;
+  b.fr = o.fr ? 1 : 0;
+  if (isObj(o.m)) Object.keys(o.m).forEach(id => { const c = o.m[id]; if (MATCH_RE.test(id) && isObj(c) && typeof c.o === 'string') b.m[id] = c; });
+  if (isObj(o.q)) Object.keys(o.q).forEach(id => { if (MATCH_RE.test(id) && SAY.includes(o.q[id])) b.q[id] = o.q[id]; });
+  return b;
+}
+function saveBook(b) {
+  const ids = Object.keys(b.m);
+  if (ids.length > MAX_MATCHES) ids.sort((x, y) => num(b.m[x].c, 0) - num(b.m[y].c, 0)).slice(0, ids.length - MAX_MATCHES).forEach(id => { delete b.m[id]; });
+  write(MATCH_KEY, b);
+}
+/** One match doc, seen from uid: { g, v, s: rated, o: the other one, r, n, y: my result, or, on, oy: theirs, c: when }. */
+function matchRow(d, uid) {
+  if (!d || !Array.isArray(d.members) || d.members.length !== 2 || !d.members.includes(uid)) return null;
+  const o = d.members[0] === uid ? d.members[1] : d.members[0], a = (d.p || {})[uid] || {}, z = (d.p || {})[o] || {};
+  return { g: str(d.game, 32, ''), v: str(d.v, 60, ''), s: d.std ? 1 : 0, o, c: num(d.made, 0),
+    r: num(a.r, START), n: cnt(a.n), y: SAY.includes(a.say) ? a.say : '', or: num(z.r, START), on: cnt(z.n), oy: SAY.includes(z.say) ? z.say : '' };
+}
+/** What it counts as for me: w, l or d when both say the same; 'x' when they don't (never counts); '' while one hasn't said. */
+function matchResult(c) { return !c.y || !c.oy ? '' : c.y + c.oy === 'wl' || c.y + c.oy === 'lw' || c.y + c.oy === 'dd' ? c.y : 'x'; }
+/** My rating change from one rated match: from the two ratings written down at its start. */
+function matchChange(c) {
+  const x = matchResult(c); if (!c.s || !SAY.includes(x)) return 0;
+  return Math.round((c.n < NEW_GAMES ? K_NEW : K) * ((x === 'w' ? 1 : x === 'd' ? 0.5 : 0) - expected(c.r, c.or)));
+}
+/** My friend rating in game g: start + the change of every rated match that counts. */
+function matchRating(g, b) {
+  g = cloudId(g || cfg.game); b = b || matchBook(); let r = START, n = 0, w = 0, l = 0, d = 0;
+  Object.keys(b.m).forEach(id => { const c = b.m[id], x = matchResult(c); if (c.g !== g || !c.s || !SAY.includes(x)) return; r += matchChange(c); n++; if (x === 'w') w++; else if (x === 'l') l++; else d++; });
+  return { rating: n ? Math.max(FLOOR, r) : null, n, w, l, d };
+}
+/** My record against one friend (in game g, or in all). */
+function matchVs(o, g) {
+  const b = matchBook(), t = { w: 0, l: 0, d: 0, games: {} }; g = g ? cloudId(g) : '';
+  Object.keys(b.m).forEach(id => {
+    const c = b.m[id], x = matchResult(c); if (c.o !== o || (g && c.g !== g) || !SAY.includes(x)) return;
+    t[x]++; const q = t.games[c.g] || (t.games[c.g] = { w: 0, l: 0, d: 0 }); q[x]++;
+  });
+  return t;
+}
+function sdkMatches({ F, db }) {
+  const ref = id => F.doc(db, 'matches', id), P = uid => new F.FieldPath('p', uid);
+  const plain = s => { const v = s.data(); return { id: s.id, game: v.game, v: v.v, std: v.std, members: v.members, p: v.p, made: v.createdAt ? v.createdAt.toMillis() : 0, t: v.updatedAt ? [v.updatedAt.seconds, v.updatedAt.nanoseconds] : null }; };
+  return {
+    /** [accepted friendships, docs read] */
+    async friends(uid) { const s = await F.getDocs(F.query(F.collection(db, 'friendships'), F.where('members', 'array-contains', uid))); return [s.docs.filter(d => d.data().status === 'accepted').length, s.size]; },
+    async list(uid, since) {
+      const t = since || [0, 0];
+      const s = await F.getDocs(F.query(F.collection(db, 'matches'), F.where('members', 'array-contains', uid), F.where('updatedAt', '>', new F.Timestamp(t[0], t[1])), F.orderBy('updatedAt'), F.limit(MATCH_PAGE)));
+      return s.docs.filter(d => !d.metadata.hasPendingWrites).map(plain);
+    },
+    /** Make it, or join the one my friend made. True when I'm in it. */
+    claim: (id, uid, m) => F.runTransaction(db, async tx => {
+      const s = await tx.get(ref(id)), now = F.serverTimestamp();
+      if (!s.exists()) {
+        if (!m.early) return false;
+        tx.set(ref(id), { game: m.game, code: m.code, v: m.v, std: m.std, members: [uid], p: { [uid]: m.me }, createdAt: now, updatedAt: now });
+        return true;
+      }
+      const has = s.data().members;
+      if (has.includes(uid)) return true;
+      if (has.length !== 1) return false;
+      tx.update(ref(id), 'members', [has[0], uid], P(uid), m.me, 'updatedAt', now);
+      return true;
+    }),
+    // These two are transactions on purpose: plain requests, not the write / listen streams, which stall in WebKit now and then.
+    look: id => F.runTransaction(db, async tx => { const s = await tx.get(ref(id)); return s.exists() ? plain(s) : null; }),
+    /** Add my result (once), and return the match with it. */
+    say: (id, uid, r) => F.runTransaction(db, async tx => {
+      const s = await tx.get(ref(id)); if (!s.exists()) return null;
+      const d = plain(s); if (!d.p[uid] || d.p[uid].say) return d;
+      tx.update(ref(id), new F.FieldPath('p', uid, 'say'), r, 'updatedAt', F.serverTimestamp());
+      return Object.assign(d, { p: Object.assign({}, d.p, { [uid]: Object.assign({}, d.p[uid], { say: r }) }) });
+    }),
+    watch: (id, fn, bad) => F.onSnapshot(ref(id), s => { if (s.exists() && !s.metadata.hasPendingWrites) fn(plain(s)); }, bad),
+  };
+}
+const matchDb = () => mstore || (fb ? (mstore = sdkMatches(fb)) : null);
+/** Every match that changed since the last look goes into this browser's copy. */
+async function pullMatches() {
+  for (let k = 0; k < 20 && cuser; k++) {
+    const uid = cuser.uid; spend(1, 0, true);
+    const docs = await matchDb().list(uid, matchBook().t);
+    spend(Math.max(1, docs.length), 0);
+    if (!cuser || cuser.uid !== uid || !docs.length) return;
+    const b = matchBook();
+    docs.forEach(d => { const c = matchRow(d, uid); if (c) b.m[d.id] = c; if (tsAfter(d.t, b.t)) b.t = d.t; });
+    saveBook(b); emit('match');
+    if (docs.length < MATCH_PAGE) return;
+  }
+}
+/** Send my result. It waits in this browser until the server has it, so an offline moment or a closed page loses nothing. */
+async function sendSay(id, r) {
+  const uid = cuser.uid; let d; spend(1, 1);
+  // refused: this very write may already have landed (Safari can send one twice; a result is set only once), so look.
+  try { d = await matchDb().say(id, uid, r); } catch (e) { if (!refused(e)) throw e; spend(1, 0); d = await matchDb().look(id); }
+  const was = d && d.p && d.p[uid] && d.p[uid].say;
+  const b = matchBook(); delete b.q[id]; if (b.m[id] && SAY.includes(was)) b.m[id].y = was; saveBook(b);
+  return d;
+}
+async function flushSays() { for (const id of Object.keys(matchBook().q)) if (cuser) await sendSay(id, matchBook().q[id]); }
+const syncMatches = async () => { if (!cuser || !matchDb()) return; await flushSays(); await pullMatches(); };
+
+/** An online game between two people is on the table (call it on every change; only the first call for a room does
+ *  anything). o = { id: matchId, seat, v: rule set, std: counts for the rating, early: the game has only just begun }.
+ *  away: the other one is gone just now (then leaving costs nothing).
+ *  onChange('match') then tells when match.state() changed. */
+function matchOpen(o) {
+  if (mcur && mcur.id === o.id) {
+    const c = mcur, gone = !!o.away && !c.o.away; c.o.away = !!o.away;
+    if (gone && c.st === 'on') matchNudge(c);   // did they leave (their loss is written) or only lose their connection?
+    return;
+  }
+  matchClose();
+  const c = mcur = { id: String(o.id), o, st: 'off', d: null, want: '', sent: false, un: null, timer: null, ready: null };
+  if (!MATCH_RE.test(c.id) || !(cuser || cloudState().on)) return;
+  const old = matchBook().m[c.id];
+  if (old && matchResult(old)) { c.d = old; c.st = 'on'; c.want = old.y; return; }   // back on a game both have reported: nothing to ask
+  c.st = 'wait';
+  const off = () => { if (c.st === 'wait') c.st = 'off'; };
+  c.ready = claimMatch(c).then(ok => { if (!ok) off(); }, off).then(() => { if (mcur === c) emit('match'); });
+}
+async function claimMatch(c) {
+  if (!cuser) await cloudLoad();
+  if (!cuser || !matchDb()) return false;
+  const uid = cuser.uid, [game, code] = c.id.split('_');
+  if (!matchBook().m[c.id]) {
+    if (!matchBook().fr) {   // no friends = nothing to claim
+      const [n, reads] = await matchDb().friends(uid); spend(Math.max(1, reads), 0);
+      if (!n) return false;
+      const b = matchBook(); b.fr = 1; saveBook(b);
+    }
+    await syncMatches();     // my rating before this game, from every device
+    if (mcur !== c) return false;
+    const e = matchRating(game), m = { game, code, v: str(c.o.v, 60, ''), std: !!c.o.std, early: c.o.early !== false, me: { seat: c.o.seat ? 1 : 0, r: Math.min(4000, e.rating == null ? START : e.rating), n: e.n } };
+    const go = () => { spend(2, 1); return matchDb().claim(c.id, uid, m); };
+    let ok;
+    // refused: we both made it at the same moment (then look again and join), or we aren't friends (refused again)
+    try { ok = await go(); } catch (x) { if (!refused(x)) throw x; ok = await go(); }
+    if (!ok || mcur !== c) return false;
+  }
+  c.timer = setTimeout(() => { if (mcur === c && c.st === 'wait') { matchStop(c); c.st = 'off'; emit('match'); } }, CLAIM_MS);   // the other one never came
+  if (c.timer && c.timer.unref) c.timer.unref();   // (node tests)
+  c.un = matchDb().watch(c.id, d => matchSeen(c, d), () => {});
+  matchNudge(c);
+  return true;
+}
+/** The news stream can stall. While something is awaited (the other one's claim, their result, my own result still to
+ *  send), ask for the match itself now and then, a few times at most. */
+const NUDGE = [4000, 8000, 16000, 30000];
+function matchNudge(c, k = 0) {
+  clearTimeout(c.nudge); if (k >= NUDGE.length) return;
+  c.nudge = setTimeout(async () => {
+    if ((mcur !== c && !c.tail) || !cuser || (c.d && matchResult(c.d)) || !(c.st === 'wait' || c.want || c.o.away)) return;
+    try {
+      if (c.want && !c.sent && c.d && !c.d.y) await matchSend(c);
+      else { const d = await matchDb().look(c.id); if (d) matchSeen(c, d); }
+    } catch (e) { /* offline: the next one */ }
+    if (c.un && !(c.d && matchResult(c.d))) matchNudge(c, k + 1);
+  }, NUDGE[k]);
+  if (c.nudge && c.nudge.unref) c.nudge.unref();
+}
+function matchStop(c) { clearTimeout(c.nudge); if (c.un) { const u = c.un; c.un = null; try { u(); } catch (e) { /* ignore */ } } clearTimeout(c.timer); }
+/** The page is done with this game. If my result is in and theirs isn't yet, keep listening a little longer (the one
+ *  who leaves would otherwise see their new rating only on the next visit). */
+function matchClose() {
+  const c = mcur; mcur = null; if (!c) return;
+  if (!c.un || !c.want || c.st !== 'on' || (c.d && matchResult(c.d))) { matchStop(c); return; }
+  c.tail = true; clearTimeout(c.timer); c.timer = setTimeout(() => matchStop(c), TAIL_MS);
+  if (c.timer && c.timer.unref) c.timer.unref();
+}
+function matchSeen(c, d, paid) {
+  if ((mcur !== c && !c.tail) || !cuser) return;
+  try { if (!paid) spend(1, 0); } catch (e) { /* the day's budget: this game still ends properly */ }
+  const row = matchRow(d, cuser.uid); if (!row) return;
+  if (c.d) { row.y = row.y || c.d.y; row.oy = row.oy || c.d.oy; }   // said once, never taken back: an older copy can't undo it
+  c.d = row; c.st = 'on'; if (!c.tail) clearTimeout(c.timer);
+  const b = matchBook(); b.m[c.id] = row; saveBook(b);
+  if (!row.y && row.oy === 'l' && !c.want) c.want = 'w';   // they lost or left: agreed
+  matchSend(c);
+  if (row.y && row.oy) matchStop(c);
+  emit('match');
+}
+function matchSend(c) {
+  if (!c.want || c.sent || c.st !== 'on' || !c.d || c.d.y) return Promise.resolve();
+  c.sent = true;
+  const b = matchBook(); b.q[c.id] = c.want; saveBook(b);
+  matchNudge(c);
+  // failed: it stays queued, for the next nudge or the next visit
+  return sendSay(c.id, c.want).then(d => { if (d) matchSeen(c, d, true); }, () => { c.sent = false; });
+}
+/** The game on the table ended: my result (w, l, d). Safe to call again, also after a reload. */
+function matchFinish(id, r) {
+  const c = mcur; if (!c || c.id !== id || c.want || !SAY.includes(r)) return;
+  c.want = r; if (c.st === 'on') matchSend(c); emit('match');
+}
+const LEAVE_MS = 2500;
+/** This game counts and has no result of mine yet. */
+const matchLive = () => !!mcur && mcur.st === 'on' && !mcur.want && !(mcur.d && mcur.d.y);
+/** No hints, solver or coach now: a game against a friend is on, or it is still being found out whether it is one. */
+const matchLocked = () => matchLive() || (!!mcur && mcur.st === 'wait' && !mcur.want);
+/** The Rated mark: until the match is decided (after a friend leaves, the computer plays on and nothing counts). */
+const matchRated = () => !!mcur && mcur.st === 'on' && !!(mcur.d ? mcur.d.s && !matchResult(mcur.d) : mcur.o.std);
+/** Leaving now would be a loss (not when the other one is away: a dead game may be left). */
+const matchLeaving = () => matchLive() && !mcur.o.away;
+/** I leave a game that counts: my loss is sent first (leaving also clears the room). Never holds the page up
+ *  for long; offline it waits in this browser. */
+function matchLeave() {
+  if (!matchLeaving()) return Promise.resolve();
+  const c = mcur; c.want = 'l'; const p = matchSend(c); emit('match');
+  return Promise.race([p, new Promise(r => setTimeout(r, LEAVE_MS))]);
+}
+/** null (no match), or where it stands: { id, st: wait | on | off, std, opp, said, theirs, res, change, rating, n, rec }. */
+function matchState() {
+  const c = mcur; if (!c) return null;
+  const s = { id: c.id, st: c.st, std: !!c.o.std, opp: '', said: '', theirs: '', res: '', change: 0, rec: null };
+  if (c.d) {
+    const row = matchBook().m[c.id] || c.d, e = matchRating(c.id.split('_')[0]);
+    s.std = !!row.s; s.opp = row.o; s.said = row.y || c.want; s.theirs = row.oy; s.res = matchResult(row); s.change = matchChange(row); s.rating = e.rating; s.n = e.n; s.rec = matchVs(row.o, row.g);
+  }
+  return s;
+}
+/** The line for the end screen, as plain text (escape it): "You 2–1 Sam", with "Rating 1220 (+20)" after a rated game,
+ *  "Waiting for Sam", or '' when it wasn't a match. */
+function matchLine(name) {
+  const s = matchState(); if (!s || s.st !== 'on' || !s.said) return '';
+  if (!s.res) return 'Waiting for ' + name;
+  if (s.res === 'x') return 'Results differ: not counted';
+  return `You ${s.rec.w}–${s.rec.l} ${name}` + (s.rec.d ? `, ${s.rec.d} ${s.rec.d === 1 ? 'draw' : 'draws'}` : '')
+    + (s.std ? ` · Rating ${s.rating} (${s.change < 0 ? '−' : '+'}${Math.abs(s.change)})` : '');
+}
+/** Every game I have a friend rating in: { game: { rating, n, w, l, d } }. */
+function matchRatings() {
+  const b = matchBook(), out = {};
+  Object.keys(b.m).forEach(id => { const g = b.m[id].g; if (g && !out[g]) out[g] = matchRating(g, b); });
+  Object.keys(out).forEach(g => { if (out[g].rating == null) delete out[g]; });
+  return out;
+}
+const matchApi = {
+  line: matchLine, open: matchOpen, finish: matchFinish, close: matchClose, state: matchState, vs: matchVs, rating: g => matchRating(g),
+  ratings: matchRatings, live: matchLive, locked: matchLocked, leaving: matchLeaving, leave: matchLeave,
+  sync: () => syncMatches().then(() => true, () => false),
+  /** Tests: a stand-in for Firestore ({ friends, list, claim, look, say, watch }). */
+  _use(s) { mstore = s; }, _: { matchRow, matchResult, matchChange, matchBook, CLAIM_MS, NUDGE },
+};
 
 // ---------- read-only snapshot ----------
 function snapshot() {
@@ -1193,7 +1464,8 @@ function numbersHTML(list) {
   row(cfg.log.scoreName || 'Score', q => q.sc, v => fmt(v, 1));
   row(cfg.log.othersName || 'Best opponent', q => (q.os && q.os.length ? Math[cfg.log.low ? 'min' : 'max'](...q.os) : null), v => fmt(v, 1));
   Object.keys(cfg.log.x || {}).forEach(k => { const d = xdef(k); if (d.words) return; row(d.name, q => (q.x && typeof q.x[k] === 'number' ? q.x[k] : null), v => (d.pct ? Math.round(v * 100) + '%' : fmt(v, d.dp))); });
-  row(cfg.log.roundsName || 'Rounds', q => q.k, v => fmt(v, 1));
+  // in Word Ladder, Same Word and Don't Say It the score IS the rounds (or moves): one row, not the same one twice
+  if (!(cfg.log.roundsName && cfg.log.roundsName === cfg.log.scoreName && ended.some(q => q.sc != null))) row(cfg.log.roundsName || 'Rounds', q => q.k, v => fmt(v, 1));
   row('Time played', q => q.u, durOf);
   return rows.length ? `<h4>Averages</h4><table class="pf-tbl pf-avg"><thead><tr><th></th><th>All</th><th>Wins</th><th>Losses</th></tr></thead><tbody>${rows.join('')}</tbody></table>` : '';
 }
@@ -1350,6 +1622,50 @@ function onChangeEv(e) {
 }
 const matchTouch = () => { try { return G.matchMedia('(pointer: coarse)').matches; } catch (e) { return false; } };
 function onKey(e) { if (e.key === 'Escape' && ov) closePanel(); }
+
+// ---------- the phone's Back closes what is open instead of leaving the site (2.3) ----------
+// Each open layer (My stats, or a game's own sheet through Profile.backStep) gets one history entry: the page's own
+// state plus pfBack = how many layers are open there. Back closes the top layer; closing it any other way steps its
+// entry back. A game that adds its own entry for the same layer is left alone (seen by its state having changed).
+const layers = [];
+let stepping = false, pass = false, backWired = false;
+const depthNow = () => { try { const s = G.history.state; return s && s.pfBack > 0 ? s.pfBack : 0; } catch (e) { return 0; } };
+const placeNow = () => { try { return JSON.stringify(G.history.state) + G.location.href; } catch (e) { return ''; } };
+const wanted = () => layers.filter(l => !l.own).length;
+function goBack(n) { stepping = true; try { G.history.go(-n); } catch (e) { stepping = false; } }
+function syncBack() {
+  if (stepping || !hasDoc() || !G.history || !G.history.pushState) return;
+  for (const l of layers) if (!l.seen) { l.seen = true; if (l.at && l.at !== placeNow()) l.own = true; }
+  const d = depthNow(), w = wanted();
+  try {
+    if (d < w) for (let i = d + 1; i <= w; i++) G.history.pushState(Object.assign({}, G.history.state, { pfBack: i }), '', G.location.href);
+    else if (d > w) goBack(d - w);
+  } catch (e) { /* no history here: Back works as it always did */ }
+}
+function onPop(e) {
+  const mine = () => { if (e.stopImmediatePropagation) e.stopImmediatePropagation(); };
+  if (stepping) { stepping = false; if (!pass) mine(); pass = false; later(syncBack); return; }
+  const d = depthNow(), w = wanted();
+  if (d > w) { mine(); pass = true; goBack(d - w); return; }   // an entry whose layer is already closed: step over it
+  if (d === w) return;                                         // the game's own entry
+  mine();
+  while (wanted() > d) { let i = layers.length - 1; while (layers[i].own) i--; const l = layers.splice(i, 1)[0]; try { l.close(); } catch (err) { /* game's problem */ } }
+}
+const later = f => { if (G.setTimeout) G.setTimeout(f, 30); };
+function wireBack() {
+  if (backWired || !G.addEventListener || !G.document) return;
+  backWired = true;
+  G.addEventListener('popstate', onPop, true);
+  if (depthNow()) later(syncBack);   // reloaded with a layer open
+}
+/** A game's sheet just opened: Back now calls close(). Returns done(): call it whenever the sheet closes. */
+function backStep(close) {
+  wireBack();
+  const l = { close, own: false, seen: false, at: stepping ? '' : placeNow() };
+  layers.push(l); later(syncBack);
+  return () => { const i = layers.indexOf(l); if (i >= 0) { layers.splice(i, 1); later(syncBack); } };
+}
+let panelDone = null;
 function openPanel(o) {
   if (!hasDoc()) return false;
   if (!st) load();
@@ -1373,12 +1689,16 @@ function openPanel(o) {
   fitChart();
   doc.addEventListener('keydown', onKey);
   const x = ov.querySelector('.pf-x'); if (x && !matchTouch()) x.focus({ preventScroll: true });
+  // from the Hub's ?stats link, Back should go straight back to the Hub
+  if (panelDone) panelDone();
+  panelDone = o.link ? null : backStep(closePanel);
   emit('open');
   return true;
 }
 function closePanel() {
   if (!ov || !ov.isConnected) return false;
   ov.remove();
+  if (panelDone) { panelDone(); panelDone = null; }
   editing = false;
   G.document.removeEventListener('keydown', onKey);
   try { if (lastFocus && lastFocus.focus) lastFocus.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
@@ -1420,9 +1740,9 @@ function reset() { st = blankStats(); saveStats(); write(logKey(cfg.game), blank
 
 const Profile = {
   version: VERSION, init, recordResult, openPanel, closePanel, onChange, setName, setAvatar, avatarSVG, reset,
-  export: exportJSON, exportAll, import: importJSON, daily, cloud: cloudApi,
+  export: exportJSON, exportAll, import: importJSON, daily, cloud: cloudApi, match: matchApi,
   // game log + challenge games
-  begin, settle, abandon, cancel, used, isChallenge, challengeOn, setChallenge, challengeHTML, markHTML, confirmQuit, refreshChallenge,
+  begin, settle, abandon, cancel, used, isChallenge, challengeOn, setChallenge, challengeHTML, markHTML, confirmQuit, refreshChallenge, backStep,
   log: () => readLog(cfg.game).g.slice(), openGame: slot => readOpen()[slot || 'g'] || null, allGames,
   isOpen: () => !!(ov && ov.isConnected),
   stats: () => snapshot(),
@@ -1435,4 +1755,5 @@ const Profile = {
   _: { expected, eloStep, cleanStats, cleanMe, hash, mulberry, addDays, dayOf, START, panelHTML, cleanLog, filterLog, summarize, wilson, better, series, statsHTML, view, MAX_LOG },
 };
 G.Profile = Profile;
+wireBack();   // now, not at init: Chrome runs listeners in the order they were added, and the kit must hear Back before the game
 })(typeof window !== 'undefined' ? window : globalThis);
