@@ -707,3 +707,9 @@ and Rules becomes admin-editable with zero new machinery.
 - **Asked (Tim, via manager):** record data across games, "challenge games" kept apart, an aborted challenge game is a loss, stats by number of players, starting turn and over time.
 - **Built:** switch on the vs-computers setup, mark in the header, My stats with the log. Details in `PROGRESS.md`.
 - **Verified how:** `test/challenge-ui.mjs` (WebKit 393×659, Chromium 1280×800), solo, app, fit, endview browser tests and 5 node suites pass.
+
+## 2026-12-31 · Code review fixes (builder agent, builds 2026-12-31.1 to .3)
+- **Asked (Tim, via manager):** "a code review would be good, but also something where it would actually be improved in some way aswell".
+- **Built:** online rejoin after a reload, deleted group games stay deleted, only seated players count online, guests get the finished game, one Statistics row per name.
+- **Verified how:** every test was seen failing on the old code first: online 12 failed / 41 pass now, sync 8 / 24, engine 6 / 3036, stats 3 / 20. On GitHub: rules 71/0, two-phone emulator game with reloads 25/0, app.browser 42/0, solo.browser 45/0. Live files compared with the commits.
+- **Open for Tim:** should "Fascist odds on the table" also show in online and computer games? It never has.
