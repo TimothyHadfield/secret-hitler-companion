@@ -477,12 +477,17 @@ function knownPeople() {
 /** Drop an invitation in someone's inbox. Carries no access by itself. */
 async function invitePerson(targetUid, gid) {
   const g = myGroups.find((x) => x.id === gid);
-  await setDoc(doc(db, "profiles", targetUid, "invites", gid), {
-    from: currentUser.uid,
-    fromName: myDisplayName(),
-    groupName: (g && g.name) || "a group",
-    at: serverTimestamp(),
-  });
+  try {
+    await setDoc(doc(db, "profiles", targetUid, "invites", gid), {
+      from: currentUser.uid,
+      fromName: myDisplayName(),
+      groupName: (g && g.name) || "a group",
+      at: serverTimestamp(),
+    });
+  } catch (e) {
+    // The rules allow a new invite but no change to one: it is already in their inbox.
+    if (e.code !== "permission-denied") throw e;
+  }
   return { ok: true };
 }
 
@@ -586,6 +591,11 @@ async function sync() {
             if (!g.id || !g.result) continue;   // only completed, identified games
             if (g.groupId !== grp.id) continue;
             if (remote.has(g.id)) { synced.add(g.id); continue; }
+            // It was in the cloud and isn't any more: someone deleted it for the
+            // group. This device keeps its own copy but never puts it back (it
+            // used to return under this user's name). Restoring one on purpose:
+            // import a backup (allowUpload).
+            if (synced.has(g.id)) continue;
             const seats = await resolveSeats(grp.id, g.players);
             await setDoc(doc(col, g.id), toCloud(g, grp.id, seats));
             if (!g.createdBy) { g.createdBy = currentUser.uid; dirty = true; } // it's mine — remember, so I can edit its roles
@@ -666,9 +676,10 @@ async function sync() {
 
 /**
  * Delete a recorded game's CLOUD copy so it can't re-download on the next sync.
- * Only touches the network when the game is actually known to be in the cloud
- * (its id is in the synced set) — a purely-local game just needs its synced
- * bookkeeping cleared. The security rules allow this only for the game's creator
+ * Only touches the network when the game is known to have been in the cloud (its
+ * id is in the synced set). The id STAYS in that set: it is what stops a leftover
+ * copy from being uploaded again. If the cloud copy is already gone, only the
+ * local one is left to remove. The security rules allow this only for the game's creator
  * or the group owner; anyone else gets a permission error surfaced to the app.
  * The localStorage copy is removed by the app (Stats.deleteGame) after this
  * resolves ok, so a failed cloud delete leaves the game intact everywhere.
@@ -680,13 +691,25 @@ async function deleteGame(id, gid) {
     if (typeof navigator !== "undefined" && navigator.onLine === false)
       return { ok: false, message: "You're offline — reconnect to delete this game from your account." };
     try {
-      await deleteDoc(doc(db, "groups", gid, "games", id));
+      const ref = doc(db, "groups", gid, "games", id);
+      if ((await getDoc(ref)).exists()) await deleteDoc(ref);
     } catch (e) {
       return { ok: false, message: humanError(e) };
     }
   }
-  if (synced.delete(id)) writeSynced(synced);
   return { ok: true };
+}
+
+/**
+ * Let these games upload again although they were in the cloud before: the user
+ * imported a backup, which is how a cloud copy is restored on purpose.
+ */
+async function allowUpload(ids) {
+  if (syncing) await syncing; // a running pass would write its own list back
+  const synced = readSynced();
+  (ids || []).forEach((id) => synced.delete(id));
+  writeSynced(synced);
+  if (currentUser) await sync();
 }
 
 // ------------------------------------ personal game metadata (label/favorite)
@@ -700,8 +723,8 @@ async function setGameMeta(id, meta) {
   const favorite = !!(meta && meta.favorite);
   const ref = doc(db, "profiles", currentUser.uid, "gameMeta", id);
   try {
-    // Nothing to remember → remove the doc rather than store an empty one.
-    if (!label && !favorite) { await deleteDoc(ref); return { ok: true }; }
+    // Cleared → store it empty: a missing doc can't tell the user's other devices
+    // to clear theirs.
     await setDoc(ref, clean({ label, favorite }));
     return { ok: true };
   } catch (e) { return { ok: false, message: humanError(e) }; }
@@ -728,7 +751,9 @@ async function updateGameResult(id, gid, result) {
     if (typeof navigator !== "undefined" && navigator.onLine === false)
       return { ok: false, message: "You're offline — reconnect to save this change to your account." };
     try {
-      await updateDoc(doc(db, "groups", gid, "games", id), { result: clean(result) });
+      const ref = doc(db, "groups", gid, "games", id);
+      // Deleted for the group meanwhile: only this device's copy is left to correct.
+      if ((await getDoc(ref)).exists()) await updateDoc(ref, { result: clean(result) });
     } catch (e) {
       return { ok: false, message: humanError(e) };
     }
@@ -972,6 +997,7 @@ window.Cloud = {
 
   pendingCount,
   sync,
+  async allowUpload(ids) { try { await allowUpload(ids); } catch (e) { /* the next sync tries again */ } },
   async deleteGame(id, gid) {
     try { return await deleteGame(id, gid); }
     catch (e) { return { ok: false, message: humanError(e) }; }
