@@ -4285,10 +4285,10 @@
       if (e.detail && e.detail.solo && !soloSetup && !$("onlineScreen").classList.contains("hidden")) { navBack(); return; }
       onlineTables = null; onlineFinishedFor = null; refreshOnlineTables(); rerender();
     });
-    document.addEventListener("online:closed", () => {
+    document.addEventListener("online:closed", (e) => {
       if (window.Profile) Profile.cancel("online");
       onlineTables = null; onlineFinishedFor = null; refreshOnlineTables(); rerender();
-      if (!$("onlineScreen").classList.contains("hidden")) showToast("The game was closed.");
+      if (!$("onlineScreen").classList.contains("hidden")) showToast((e.detail && e.detail.message) || "The game was closed.");
     });
     // The HOST fires this once when the game ends: save it locally + upload to the
     // group so every player gets it (they download it on their next sync).
@@ -4300,6 +4300,8 @@
         const rec = d.record;
         if (c && c.groupId && !rec.groupId) rec.groupId = c.groupId; // record straight into the table's (else the active) group
         if (c && c.user) rec.createdBy = c.user.uid; // the host recorded it → they can edit its roles
+        // The host reopened a game that had just ended: it is already recorded here.
+        if (Stats.loadAllGames().some((g) => g && g.id === rec.id)) return;
         if (!Stats.recordGame(rec)) return; // storage full — the handler said so
         applyScope();
         if (!$("statsScreen").classList.contains("hidden")) renderStats();

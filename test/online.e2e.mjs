@@ -141,12 +141,40 @@ ok(/permission/.test(leak.hostPrivate) && /permission/.test(leak.cpuPrivate) && 
 // Card lists and roles; (lastElection.passed is a public true/false, not cards.)
 const SECRET = /roleOf|hitlerUid|fascistUids|"deck":|"drawn":|"passed":\[|"learned":/;
 let leaks = 0, stepsA = 0, stepsB = 0, rounds = 0, shot = false;
+// Reload a phone mid-game and get back in the way a person does: menu, Play online,
+// tap the game. (Until 2026-12-31 the answer was "That game has already started.")
+async function reloadAndRejoin(P, tag) {
+  const before = await P.page.evaluate(() => JSON.stringify([Online.myPrivate.role, Online.myPrivate.knownFascists, Online.myPrivate.knownHitler]));
+  const seen = await P.page.evaluate(() => Online.table.events.length);
+  await P.page.reload({ waitUntil: "load" });
+  await until(P.page, (gid) => window.Online && window.Cloud && Cloud.user && Online.groupId === gid, g.id);
+  await P.page.click("#btnMenuOnline");
+  await P.page.waitForSelector(".ol-join", { timeout: 20000 });
+  if (process.env.SHOTS) {
+    await P.page.screenshot({ path: path.join(process.env.SHOTS, `online-rejoin-${tag}.png`) });
+    await P.page.setViewportSize({ width: 1280, height: 800 });
+    await P.page.screenshot({ path: path.join(process.env.SHOTS, `online-rejoin-${tag}-laptop.png`) });
+    await P.page.setViewportSize({ width: 393, height: 659 });
+  }
+  await P.page.click(".ol-join");
+  const back = await until(P.page, () => Online.table && Online.table.status === "playing" && Online.myPrivate && Online.myPrivate.role, null, 15000).then(() => true, () => false);
+  ok(back, `the ${tag} gets back into the running game after a reload`);
+  if (!back) return;
+  const after = await P.page.evaluate(() => ({ me: JSON.stringify([Online.myPrivate.role, Online.myPrivate.knownFascists, Online.myPrivate.knownHitler]), ev: Online.table.events.length, pub: JSON.stringify(Online.table) }));
+  ok(after.me === before && after.ev >= seen, `the ${tag} has the same role and history as before`);
+  if (await P.page.evaluate(() => Online.table.phase !== "gameover")) ok(!SECRET.test(after.pub), `the table the ${tag} comes back to carries no secret`);
+  await P.page.evaluate(() => { if (window.Solo) Solo.delay = 120; });
+  if (process.env.SHOTS) await P.page.screenshot({ path: path.join(process.env.SHOTS, `online-back-${tag}.png`) });
+}
+let reloadedHost = false, reloadedGuest = false;
 const t0 = Date.now();
 while (Date.now() - t0 < 6 * 60 * 1000) {
   const st = await Bp.page.evaluate(() => ({ phase: Online.table && Online.table.phase, status: Online.table && Online.table.status, pub: JSON.stringify(Online.table), priv: JSON.stringify(Online.myPrivate || {}), ev: (Online.table && Online.table.events || []).length }));
   if (st.phase !== "gameover" && SECRET.test(st.pub)) leaks++; // roles are revealed at game over by design
   rounds = st.ev;
   if (st.phase === "gameover") break;
+  if (!reloadedHost && st.ev >= 1) { reloadedHost = true; await reloadAndRejoin(A, "host"); }
+  else if (!reloadedGuest && st.ev >= 2) { reloadedGuest = true; await reloadAndRejoin(Bp, "guest"); }
   if (!shot && st.ev >= 3 && process.env.SHOTS) { shot = true; await Bp.page.screenshot({ path: path.join(process.env.SHOTS, "online-guest-mid.png") }); }
   if (await humanStep(A.page)) stepsA++;
   if (await humanStep(Bp.page)) stepsB++;
@@ -161,6 +189,10 @@ ok(stepsA > 0 && stepsB > 0, "both people actually played");
 await Bp.page.waitForTimeout(800);
 ok(/win/.test(await Bp.page.textContent("#olAction")), "the guest's screen says who won");
 if (process.env.SHOTS) { await A.page.screenshot({ path: path.join(process.env.SHOTS, "online-host-over.png") }); await Bp.page.screenshot({ path: path.join(process.env.SHOTS, "online-guest-over.png") }); }
+ok(reloadedHost && reloadedGuest, "both phones were reloaded mid-game");
+const mine = await A.page.evaluate((tid) => JSON.parse(localStorage.getItem("secretHitler.games.v1") || "[]").filter((x) => x.id === tid).length, ids.tid);
+ok(mine === 1, `the finished game is recorded once (${mine})`);
+await Bp.page.waitForFunction((tid) => JSON.parse(localStorage.getItem("secretHitler.games.v1") || "[]").some((x) => x.id === tid), ids.tid, { timeout: 30000 }).then(() => ok(true, "guest has it"), () => ok(false, "the guest has the finished game in Statistics"));
 const rec = await A.page.evaluate(() => { const gs = JSON.parse(localStorage.getItem("secretHitler.games.v1") || "[]"); return gs.length ? gs[gs.length - 1].players.map((p) => p.name) : null; });
 ok(rec && rec.length === 7 && rec.filter((x) => /\(computer\)$/.test(x)).length === 5, `the host records the game with the 5 computers marked (${JSON.stringify(rec)})`);
 for (const P of [A, Bp]) {
