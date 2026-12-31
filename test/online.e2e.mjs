@@ -45,6 +45,9 @@ const server = http.createServer((req, res) => {
   const f = path.join(ROOT, decodeURIComponent(p));
   if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404); return res.end(); }
   res.writeHead(200, { "content-type": TYPES[path.extname(p)] || "application/octet-stream", "cache-control": "no-store" });
+  // The stats kit looks for its own login on the live board-games project when it sees
+  // any Firebase login on the page (this test's emulator one): keep that look switched off.
+  if (p === "/js/profile.js") return res.end(fs.readFileSync(f, "utf8").replace("if (blank && G.indexedDB", "if (false && G.indexedDB"));
   fs.createReadStream(f).pipe(res);
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
