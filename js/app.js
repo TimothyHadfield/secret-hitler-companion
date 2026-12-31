@@ -3803,15 +3803,20 @@
     const reader = new FileReader();
     reader.onerror = () => showToast("Couldn't read that file.");
     reader.onload = () => {
-      let res;
+      let res, ids = [];
       try {
-        res = Stats.importData(JSON.parse(reader.result));
+        const file = JSON.parse(reader.result);
+        res = Stats.importData(file);
+        ids = file.games.map((g) => g && g.id).filter(Boolean);
       } catch (err) {
         // Stats.importData throws a human-readable reason; JSON.parse doesn't.
         showToast(err instanceof SyntaxError ? "That file isn't valid JSON." : err.message);
         return;
       }
       if (res.saveFailed) return; // storage full — the handler said so
+      // Importing is how a game that went missing from the account is put back.
+      const c = cloud();
+      if (c && c.allowUpload) c.allowUpload(ids);
       renderStats();
       const skipped = res.skipped ? `, ${res.skipped} already saved` : "";
       showToast(
