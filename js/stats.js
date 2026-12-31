@@ -249,12 +249,29 @@ const Stats = (() => {
     return "Other / ended manually";
   }
 
-  /** Aggregate per-player stats across all stored games (keyed by name). */
+  /**
+   * Aggregate per-player stats across all stored games. A person = a name, ignoring
+   * case and outer spaces like the group roster does; the newest spelling is shown.
+   * A name that appears in two spellings within ONE game is two people, so those
+   * stay apart.
+   */
   function playerStats() {
-    const byName = {};
+    const normName = (s) => String(s || "").trim().toLowerCase();
+    const twoPeople = new Set();
+    for (const g of loadGames()) {
+      if (!g.result) continue;
+      const seen = {};
+      (g.players || []).forEach((p) => {
+        const k = normName(p.name);
+        if (k in seen && seen[k] !== p.name) twoPeople.add(k);
+        seen[k] = p.name;
+      });
+    }
+    const keyOf = (name) => { const k = normName(name); return twoPeople.has(k) ? "=" + name : k; };
+    const byName = {}, shownFrom = {};
     const ensure = (name) =>
-      (byName[name] = byName[name] || {
-        name,
+      (byName[keyOf(name)] = byName[keyOf(name)] || {
+        name: String(name || "").trim() || name,
         games: 0,
         wins: 0,
         // roles (mutually exclusive, so they sum to `games`)
@@ -296,6 +313,11 @@ const Stats = (() => {
 
       players.forEach((p, i) => {
         const s = ensure(p.name);
+        const key = keyOf(p.name), when = String(g.date || "");
+        if (!(key in shownFrom) || when >= shownFrom[key]) {
+          shownFrom[key] = when;
+          s.name = String(p.name || "").trim() || p.name;
+        }
         s.games++;
         const role = roleOf(g.result, i);
         const onFascistTeam = role !== "liberal";

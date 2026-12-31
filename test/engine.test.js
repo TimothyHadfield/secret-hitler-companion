@@ -344,5 +344,25 @@ ok(Object.keys(endings).length >= 2, "multiple distinct endings occurred: " + JS
   ok(st.facEnacted === 2 && st.phase === "nominate", `rebalanced 6p: first Fascist enactment = 2nd slot, no power (fac ${st.facEnacted}, phase ${st.phase})`);
 })();
 
+// Only seated players count. Someone who tapped "join" while the host was starting
+// isn't in the game; their vote used to be taken ("8/7 in"). (Review 2026-12-31.)
+(function strangers() {
+  const seven = ["a", "b", "c", "d", "e", "f", "g"];
+  const S = E.initGame(seven, rng(5));
+  const pres = E.presUid(S), nominee = S.seatOrder.find((u) => u !== pres);
+  ok(!E.applyAction(S, { type: "nominate", by: pres, target: "stranger" }, rng(1)).ok, "someone who isn't seated can't be nominated");
+  const voting = E.applyAction(S, { type: "nominate", by: pres, target: nominee }, rng(1)).state;
+  const v = E.applyAction(voting, { type: "vote", by: "stranger", vote: "ja" }, rng(1));
+  ok(!v.ok, "a vote by someone who isn't seated is refused");
+  ok(!v.ok || E.publicView(v.state).votedUids.length === 0, "and isn't counted as in");
+  ok(E.applyAction(voting, { type: "vote", by: "a", vote: "ja" }, rng(1)).ok, "a seated player's vote is still taken");
+  for (const kind of ["investigate", "special", "execute"]) {
+    const P = JSON.parse(JSON.stringify(S));
+    P.phase = "power_" + kind; P.events = [{ type: "gov", presidentIdx: P.presIdx, chancellorIdx: 0, claimLibs: 0, enacted: "F" }]; P._powerEventIdx = 0;
+    ok(!E.applyAction(P, { type: "power", by: pres, target: "stranger" }, rng(1)).ok, `${kind}: a target who isn't seated is refused`);
+    ok(E.applyAction(P, { type: "power", by: pres, target: nominee }, rng(1)).ok, `${kind}: a seated target still works`);
+  }
+})();
+
 console.log(`\n${pass} passed, ${fail} failed\n`);
 process.exit(fail ? 1 : 0);

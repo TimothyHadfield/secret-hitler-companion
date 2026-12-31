@@ -4279,7 +4279,7 @@
       if (t && t.status === "finished" && O && !O.isHost && onlineFinishedFor !== O.tableId) {
         onlineFinishedFor = O.tableId;
         const c = cloud();
-        if (c && c.user) setTimeout(() => c.sync(), 1500);
+        if (c && c.user) c.syncUntil(O.tableId); // the host may still be uploading: looks a few times
       }
     });
     document.addEventListener("online:loaded", () => { refreshOnlineTables(); rerender(); });

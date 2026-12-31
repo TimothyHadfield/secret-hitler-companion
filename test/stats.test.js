@@ -55,5 +55,28 @@ full = false;
 ok(Stats.setLabel("g1", "Friday") === true, "setLabel returns true once storage has room");
 ok(Stats.loadAllGames()[0].label === "Friday", "label written");
 
+// "tim", "Tim " and "TIM" are one person (the group roster already says so); the
+// newest spelling is shown. Two spellings INSIDE one game are two people.
+const named = (id, date, names) => Object.assign(game(id), { date, players: names.map((name) => ({ name })) });
+Stats.saveForTest = (gs) => store.set(KEY, JSON.stringify(gs));
+Stats.saveForTest([
+  named("n1", "2026-12-01T00:00:00.000Z", ["tim", "Bo", "Cy", "Di", "Ed"]),
+  named("n3", "2026-12-20T00:00:00.000Z", ["Tim ", "Bo", "Cy", "Di", "Ed"]),
+  named("n2", "2026-12-10T00:00:00.000Z", ["TIM", "Bo", "Cy", "Di", "Ed"]),
+]);
+let rows = Stats.playerStats();
+const tims = rows.filter((r) => /^\s*tim\s*$/i.test(r.name));
+ok(rows.length === 5 && tims.length === 1, `three spellings are one row (${JSON.stringify(rows.map((r) => r.name))})`);
+ok(tims[0].games === 3 && tims[0].presidencies === 3, `with all 3 games and presidencies (${tims[0].games}, ${tims[0].presidencies})`);
+ok(tims[0].name === "Tim", `shown as written in the newest game ("${tims[0].name}")`);
+Stats.saveForTest([
+  named("m1", "2026-12-01T00:00:00.000Z", ["Sam", "sam", "Cy", "Di", "Ed"]),
+  named("m2", "2026-12-02T00:00:00.000Z", ["Sam", "Bo", "Cy", "Di", "Ed"]),
+]);
+rows = Stats.playerStats();
+const by = (n) => rows.find((r) => r.name === n) || {};
+ok(by("Sam").games === 2 && by("sam").games === 1, "two spellings in one game stay two people");
+ok(JSON.parse(store.get(KEY))[0].players[1].name === "sam", "the stored games are not rewritten");
+
 console.log(`stats.test.js: ${pass} passed, ${fail} failed.`);
 process.exitCode = fail ? 1 : 0;

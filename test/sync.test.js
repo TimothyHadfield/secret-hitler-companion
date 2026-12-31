@@ -81,6 +81,20 @@ const drop = (d, id) => d.setGames(d.games().filter((g) => g.id !== id)); // wha
     ok(!laptop.games()[0].label && !laptop.games()[0].favorite, `clearing it reaches the laptop too (${laptop.games()[0].label}, ${laptop.games()[0].favorite})`);
   });
 
+  await section("the finished online game reaches a slow guest", async () => {
+    const w = new World(); seedGroup(w, "g1", ["host", "guest"]);
+    const guest = await device(w, "guest");
+    const upload = () => w.docs.set("groups/g1/games/t1", Object.assign(game("t1"), { createdBy: "host" }));
+    setTimeout(upload, 120); // the host is still uploading when the guest first looks
+    await sleep(40); await guest.Cloud.sync();
+    ok(!guest.games().some((g) => g.id === "t1"), "one look too early misses it (what the app used to do)");
+    ok(typeof guest.Cloud.syncUntil === "function", "the app can keep looking");
+    const t = Date.now();
+    ok(await guest.Cloud.syncUntil("t1", [5, 200, 5000]), "it looks again until the game is there");
+    ok(guest.games().filter((g) => g.id === "t1").length === 1 && Date.now() - t < 3000, "once, and it stops looking then");
+    ok((await guest.Cloud.syncUntil("never", [5, 5])) === false, "it gives up on a game that never comes");
+  });
+
   await section("inviting twice", async () => {
     const w = new World(); seedGroup(w, "g1", ["ann"]);
     w.docs.set("profiles/ben", { displayName: "ben", groupIds: [] });

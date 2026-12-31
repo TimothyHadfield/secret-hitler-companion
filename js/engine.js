@@ -135,7 +135,8 @@
 
   // helpers ------------------------------------------------------------------
   const seatIndex = (S, uid) => S.seatOrder.indexOf(uid);
-  const isAlive = (S, uid) => S.deadUids.indexOf(uid) < 0;
+  // "Alive" = seated and not executed: someone who isn't in this game can't vote or be picked.
+  const isAlive = (S, uid) => seatIndex(S, uid) >= 0 && S.deadUids.indexOf(uid) < 0;
   const aliveUids = (S) => S.seatOrder.filter((u) => isAlive(S, u));
   const presUid = (S) => S.seatOrder[S.presIdx];
 

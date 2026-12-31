@@ -675,6 +675,21 @@ async function sync() {
 }
 
 /**
+ * Sync until a game that another phone is still uploading has arrived here (an online
+ * game that just ended). `waits` = the pauses in ms before each look.
+ */
+async function syncUntil(id, waits) {
+  const have = () => readLocal().some((g) => g && g.id === id);
+  for (const ms of waits || [1500, 3500, 10000]) {
+    await new Promise((r) => setTimeout(r, ms));
+    if (have()) return true;
+    await sync();
+    if (have()) return true;
+  }
+  return false;
+}
+
+/**
  * Delete a recorded game's CLOUD copy so it can't re-download on the next sync.
  * Only touches the network when the game is known to have been in the cloud (its
  * id is in the synced set). The id STAYS in that set: it is what stops a leftover
@@ -997,6 +1012,7 @@ window.Cloud = {
 
   pendingCount,
   sync,
+  syncUntil,
   async allowUpload(ids) { try { await allowUpload(ids); } catch (e) { /* the next sync tries again */ } },
   async deleteGame(id, gid) {
     try { return await deleteGame(id, gid); }
