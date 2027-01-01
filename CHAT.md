@@ -713,3 +713,5 @@ and Rules becomes admin-editable with zero new machinery.
 - **Built:** online rejoin after a reload, deleted group games stay deleted, only seated players count online, guests get the finished game, one Statistics row per name.
 - **Verified how:** every test was seen failing on the old code first: online 12 failed / 41 pass now, sync 8 / 24, engine 6 / 3036, stats 3 / 20. On GitHub: rules 71/0, two-phone emulator game with reloads 25/0, app.browser 42/0, solo.browser 45/0. Live files compared with the commits.
 - **Open for Tim:** should "Fascist odds on the table" also show in online and computer games? It never has.
+
+## 2027-01-01 — kit rollout, build 2027-01-01.1 (builder): profile 2.5.2 and fx 1.0.4 swapped in, nothing else; all 11 node test files pass, page and My stats open at 393 and 1440 (headless).

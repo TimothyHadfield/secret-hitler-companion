@@ -4,7 +4,7 @@
 (function (G) {
 'use strict';
 if (G.FX && G.FX.version) return;
-const VERSION = '1.0.3';
+const VERSION = '1.0.4';
 const DEFAULTS = { sound: true, volume: 60, moves: true, alerts: true, ui: true, celebrations: true, animations: true, animSpeed: 'normal' };
 const CATS = ['moves', 'alerts', 'ui', 'celebrations'];
 let key = 'fx:settings', S = Object.assign({}, DEFAULTS), subs = [], accent = '#6ea8fe';
@@ -59,9 +59,11 @@ function ensure() {
   } catch (e) { ac = null; master = null; }
   return ac;
 }
+// 'suspended', or Safari's 'interrupted' (after a phone call, Siri, an alarm or another app's sound)
+const asleep = c => c.state !== 'running' && c.state !== 'closed';
 function unlock() {
   const c = ensure(); if (!c) return false;
-  try { if (c.state === 'suspended' && c.resume) { const p = c.resume(); if (p && p.catch) p.catch(() => {}); } } catch (e) { /* ignore */ }
+  try { if (asleep(c) && c.resume) { const p = c.resume(); if (p && p.catch) p.catch(() => {}); } } catch (e) { /* ignore */ }
   try { const b = c.createBuffer(1, 1, 22050), s = c.createBufferSource(); s.buffer = b; s.connect(c.destination); s.start(0); } catch (e) { /* ignore */ }
   return true;
 }
@@ -168,7 +170,7 @@ function play(name, o) {
   if (o.force && !(S.sound && S.volume > 0)) return false;
   if (!ac || !master) return false; // no audio yet (no user gesture) or not supported
   try {
-    if (ac.state === 'suspended') unlock();
+    if (asleep(ac)) unlock();
     const now = ac.currentTime, list = (recent[name] || []).filter(t => now - t < 0.08);
     if (list.length >= 3) return false; // throttle identical sounds
     list.push(now); recent[name] = list;
